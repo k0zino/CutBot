@@ -1,0 +1,163 @@
+use std::{collections::BTreeMap, time::Duration};
+
+use async_trait::async_trait;
+use reqwest::{header::{HeaderName, HeaderValue}, StatusCode};
+use serde_json::{Map, Value};
+
+use super::{anthropic, config::{Protocol, ProviderConfig}, error::ProviderError, gemini, ollama, openai, secrets::{redact, Secret}, types::{ContentBlock, ModelRequest, ModelResponse}, ModelProvider, ProviderCapabilities};
+
+pub struct HttpProvider {
+    config: ProviderConfig,
+    client: reqwest::Client,
+}
+
+pub struct ResolvedAuth {
+    api_key: Option<Secret>,
+    access_token: Option<Secret>,
+}
+
+impl ResolvedAuth {
+    fn resolve(config: &ProviderConfig) -> Result<Self, ProviderError> {
+        Ok(Self {
+            api_key: config.api_key.as_ref().map(|secret| secret.resolve()).transpose()?,
+            access_token: config.access_token.as_ref().map(|secret| secret.resolve()).transpose()?,
+        })
+    }
+
+    pub fn api_key(&self) -> Result<&str, ProviderError> {
+        self.api_key.as_ref().or(self.access_token.as_ref()).map(Secret::expose)
+            .ok_or_else(|| ProviderError::Authentication("API key is not configured".into()))
+    }
+
+    pub fn optional_api_key(&self) -> Option<&str> {
+        self.api_key.as_ref().map(Secret::expose)
+    }
+
+    pub fn access_token(&self) -> Result<&str, ProviderError> {
+        self.access_token.as_ref().map(Secret::expose)
+            .ok_or_else(|| ProviderError::Authentication("OAuth access token is not configured".into()))
+    }
+
+    fn secrets(&self) -> Vec<&Secret> {
+        [self.api_key.as_ref(), self.access_token.as_ref()].into_iter().flatten().collect()
+    }
+}
+
+pub struct HttpSpec {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Value,
+    pub parser: ResponseParser,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ResponseParser {
+    OpenAiResponses,
+    OpenAiChat,
+    Anthropic,
+    Gemini,
+    Ollama,
+}
+
+impl HttpProvider {
+    pub fn new(config: ProviderConfig) -> Result<Self, ProviderError> {
+        let builder = reqwest::Client::builder()
+            .timeout(Duration::from_secs(config.timeout_seconds))
+            .redirect(reqwest::redirect::Policy::none());
+        #[cfg(test)]
+        let builder = builder.no_proxy();
+        let client = builder.build()
+            .map_err(|error| ProviderError::Configuration(error.to_string()))?;
+        Ok(Self { config, client })
+    }
+}
+
+#[async_trait]
+impl ModelProvider for HttpProvider {
+    fn capabilities(&self) -> ProviderCapabilities { self.config.capabilities() }
+
+    async fn generate(&self, request: &ModelRequest) -> Result<ModelResponse, ProviderError> {
+        request.validate()?;
+        let capabilities = self.capabilities();
+        if !request.tools.is_empty() && !capabilities.tool_calling {
+            return Err(ProviderError::Capability(format!("{} does not declare tool calling", self.config.id)));
+        }
+        if request.response_schema.is_some() && !capabilities.structured_output {
+            return Err(ProviderError::Capability(format!("{} does not declare native structured output", self.config.id)));
+        }
+        let has_image = request.messages.iter().flat_map(|message| &message.content)
+            .any(|block| matches!(block, ContentBlock::ImageUrl { .. } | ContentBlock::ImageBase64(_)));
+        if has_image && !capabilities.vision {
+            return Err(ProviderError::Capability(format!("{} does not declare vision input", self.config.id)));
+        }
+        if request.reasoning.is_some() && !capabilities.reasoning {
+            return Err(ProviderError::Capability(format!("{} does not declare reasoning configuration", self.config.id)));
+        }
+        let model = request.model.as_deref().or(self.config.default_model.as_deref())
+            .filter(|model| !model.is_empty() && !model.starts_with("REPLACE_WITH_"))
+            .ok_or_else(|| ProviderError::Configuration(format!("{} requires request.model or default_model", self.config.id)))?;
+        let auth = ResolvedAuth::resolve(&self.config)?;
+        let spec = match self.config.protocol {
+            Protocol::OpenAiResponses | Protocol::OpenAiCompatible | Protocol::AzureOpenAi => openai::build(&self.config, request, model, &auth)?,
+            Protocol::AnthropicMessages => anthropic::build(&self.config, request, model, &auth)?,
+            Protocol::GeminiGenerateContent | Protocol::VertexGemini => gemini::build(&self.config, request, model, &auth)?,
+            Protocol::Ollama => ollama::build(&self.config, request, model, &auth)?,
+            Protocol::BedrockConverse => return Err(ProviderError::Configuration("Bedrock is not an HTTP adapter".into())),
+        };
+        let mut http = self.client.post(&spec.url).json(&spec.body);
+        for (name, value) in &spec.headers {
+            let name = HeaderName::from_bytes(name.as_bytes()).map_err(|error| ProviderError::Configuration(error.to_string()))?;
+            let value = HeaderValue::from_str(value).map_err(|_| ProviderError::Authentication("credential contains invalid HTTP header characters".into()))?;
+            http = http.header(name, value);
+        }
+        let response = http.send().await.map_err(|error| ProviderError::Network(redact(error.to_string(), &secret_refs(&auth))))?;
+        let status = response.status();
+        let request_id = response.headers().get("x-request-id").or_else(|| response.headers().get("request-id"))
+            .and_then(|value| value.to_str().ok()).map(str::to_owned);
+        let retry_after = response.headers().get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<u64>().ok())
+            .map(|seconds| Duration::from_secs(seconds.min(30)));
+        let body = response.text().await.map_err(|error| ProviderError::Network(redact(error.to_string(), &secret_refs(&auth))))?;
+        if !status.is_success() {
+            let message = redact(body, &secret_refs(&auth));
+            return Err(match status {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ProviderError::Authentication(format!("HTTP {status}: {message}")),
+                StatusCode::TOO_MANY_REQUESTS => ProviderError::RateLimit { message, retry_after },
+                status if status.is_server_error() => ProviderError::Server { message: format!("HTTP {status}: {message}"), retry_after },
+                _ => ProviderError::InvalidRequest(format!("HTTP {status}: {message}")),
+            });
+        }
+        let value: Value = serde_json::from_str(&body)
+            .map_err(|error| ProviderError::Decode(redact(format!("{error}; body={body}"), &secret_refs(&auth))))?;
+        let (text, tool_calls, usage, finish_reason) = match spec.parser {
+            ResponseParser::OpenAiResponses => openai::parse_responses(&value)?,
+            ResponseParser::OpenAiChat => openai::parse_chat(&value)?,
+            ResponseParser::Anthropic => anthropic::parse(&value)?,
+            ResponseParser::Gemini => gemini::parse(&value)?,
+            ResponseParser::Ollama => ollama::parse(&value)?,
+        };
+        Ok(ModelResponse {
+            provider: self.config.id.clone(), model: model.into(), text, tool_calls,
+            usage, finish_reason, request_id,
+        })
+    }
+}
+
+fn secret_refs(auth: &ResolvedAuth) -> Vec<&Secret> {
+    // Credentials are carried in headers, never in URLs or request logs.
+    auth.secrets()
+}
+
+pub fn apply_extra(target: &mut Map<String, Value>, extra: &BTreeMap<String, Value>) -> Result<(), ProviderError> {
+    const RESERVED: &[&str] = &[
+        "model", "messages", "input", "contents", "tools", "system", "systemInstruction",
+        "max_tokens", "max_output_tokens", "maxOutputTokens", "response_format", "text",
+    ];
+    for (key, value) in extra {
+        if RESERVED.contains(&key.as_str()) {
+            return Err(ProviderError::InvalidRequest(format!("extra field {key} would override a normalized request field")));
+        }
+        target.insert(key.clone(), value.clone());
+    }
+    Ok(())
+}

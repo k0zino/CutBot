@@ -1,0 +1,25 @@
+{
+  "id": "cinematic",
+  "name": "电影感纪录",
+  "description": "暖色标题、较慢进入和舒展节奏，适合故事与纪录类内容。",
+  "tags": ["纪录", "故事", "电影感"],
+  "canvas": {"width": 960, "height": 540, "frame_rate": {"num": 24, "den": 1}},
+  "duration_frames": 144,
+  "title": {
+    "title": "OUR STORY",
+    "subtitle": "EVERY FRAME HAS A MEMORY",
+    "accent": "#E7A95B",
+    "text": "#FFF4E4",
+    "title_size": 84,
+    "subtitle_size": 24,
+    "glow": true
+  },
+  "edit": {
+    "pacing": "cinematic",
+    "music_gain_db": -16.0,
+    "sfx_gain_db": -8.0,
+    "caption_style": "serif_minimal",
+    "music_tags": ["cinematic", "ambient"],
+    "sfx_tags": ["soft", "whoosh"]
+  }
+}

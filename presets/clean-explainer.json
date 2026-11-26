@@ -1,0 +1,25 @@
+{
+  "id": "clean-explainer",
+  "name": "清爽知识解说",
+  "description": "克制的标题与较低音乐音量，优先保证口播和语义连续性。",
+  "tags": ["知识", "口播", "简洁"],
+  "canvas": {"width": 960, "height": 540, "frame_rate": {"num": 30, "den": 1}},
+  "duration_frames": 180,
+  "title": {
+    "title": "CLEAR IDEA",
+    "subtitle": "EXPLAIN WITH CLARITY",
+    "accent": "#35B8A0",
+    "text": "#E9FFFA",
+    "title_size": 82,
+    "subtitle_size": 26,
+    "glow": false
+  },
+  "edit": {
+    "pacing": "semantic",
+    "music_gain_db": -20.0,
+    "sfx_gain_db": -10.0,
+    "caption_style": "clean_lower_third",
+    "music_tags": ["ambient", "calm"],
+    "sfx_tags": ["soft", "click"]
+  }
+}

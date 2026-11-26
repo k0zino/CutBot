@@ -1,0 +1,105 @@
+# Copy to providers.toml and edit. When providers.toml exists it replaces the
+# built-in catalog, so keep only the providers and routes you actually use.
+# Secrets are references, never literal credentials in this file.
+
+[[providers]]
+id = "openai"
+protocol = "openai-responses"
+enabled = true
+base_url = "https://api.openai.com/v1"
+api_key = { env = "OPENAI_API_KEY" }
+# default_model = "your-planner-model"
+max_concurrency = 2
+timeout_seconds = 120
+
+[[providers]]
+id = "anthropic"
+protocol = "anthropic-messages"
+enabled = true
+base_url = "https://api.anthropic.com"
+api_key = { env = "ANTHROPIC_API_KEY" }
+# default_model = "your-claude-model"
+
+[[providers]]
+id = "gemini"
+protocol = "gemini-generate-content"
+enabled = true
+base_url = "https://generativelanguage.googleapis.com/v1beta"
+api_key = { env = "GEMINI_API_KEY" }
+# default_model = "your-gemini-model"
+
+[[providers]]
+id = "deepseek"
+protocol = "openai-compatible"
+enabled = true
+base_url = "https://api.deepseek.com/v1"
+api_key = { env = "DEEPSEEK_API_KEY" }
+
+[[providers]]
+id = "openrouter"
+protocol = "openai-compatible"
+enabled = true
+base_url = "https://openrouter.ai/api/v1"
+api_key = { env = "OPENROUTER_API_KEY" }
+
+[[providers]]
+id = "ollama"
+protocol = "ollama"
+enabled = true
+base_url = "http://127.0.0.1:11434"
+# No credential is needed for the default local endpoint.
+
+[[providers]]
+id = "azure-openai"
+protocol = "azure-openai"
+enabled = true
+base_url = "https://REPLACE_WITH_RESOURCE.openai.azure.com"
+access_token = { env = "AZURE_OPENAI_API_KEY" }
+deployment = "REPLACE_WITH_DEPLOYMENT"
+api_version = "2024-10-21"
+
+[[providers]]
+id = "vertex-gemini"
+protocol = "vertex-gemini"
+enabled = true
+access_token = { env = "GOOGLE_OAUTH_ACCESS_TOKEN" }
+project = "REPLACE_WITH_GCP_PROJECT"
+location = "us-central1"
+# Optional custom endpoint. Normally leave base_url unset.
+# base_url = "https://us-central1-aiplatform.googleapis.com"
+
+[[providers]]
+id = "aws-bedrock"
+protocol = "bedrock-converse"
+enabled = true
+region = "us-east-1"
+# Optional: aws_profile = "default". Otherwise the AWS SDK default chain is used.
+# Build with: cargo run --features provider-bedrock -- model ...
+
+[[providers]]
+id = "company-gateway"
+protocol = "openai-compatible"
+enabled = true
+base_url = "https://llm-gateway.example.com/v1"
+api_key = { env = "COMPANY_LLM_API_KEY" }
+# A credential can instead be read from an absolute local file:
+# api_key = { file = "/home/user/.secrets/company-llm" }
+[providers.capabilities]
+# Set explicit capabilities for gateways/models whose support differs:
+structured_output = true
+tool_calling = true
+vision = true
+native_streaming = false
+
+[routing.planner]
+providers = ["openai", "anthropic"]
+# Never sends content to the second provider unless explicitly enabled.
+allow_fallback = false
+
+[routing.vision_qa]
+providers = ["gemini"]
+allow_fallback = false
+
+[routing.local_planner]
+providers = ["ollama"]
+allow_fallback = false

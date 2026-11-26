@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "cutbot": {
+      "command": "/absolute/path/to/CutBot/target/release/cutbot-harness",
+      "args": ["mcp"]
+    }
+  }
+}

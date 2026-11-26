@@ -1,0 +1,33 @@
+[package]
+name = "cutbot-harness"
+version = "0.1.0"
+edition = "2024"
+description = "AI + human video editing harness orchestrating FilmCraft, EffectCraft and CuteCube"
+license = "MIT"
+
+[features]
+default = []
+provider-bedrock = ["dep:aws-config", "dep:aws-sdk-bedrockruntime", "dep:aws-types"]
+
+[dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["http1", "json", "query", "tokio"] }
+chrono = { version = "0.4", features = ["serde"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+thiserror = "2.0"
+toml = "0.9"
+url = "2.5"
+zeroize = "1.8"
+aws-config = { version = "1", optional = true, features = ["behavior-version-latest"] }
+aws-sdk-bedrockruntime = { version = "1", optional = true }
+aws-types = { version = "1", optional = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.48", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs"] }
+uuid = { version = "1.18", features = ["serde", "v4"] }
+
+[dev-dependencies]
+tempfile = "3.23"

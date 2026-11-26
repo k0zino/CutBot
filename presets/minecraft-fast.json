@@ -1,0 +1,25 @@
+{
+  "id": "minecraft-fast",
+  "name": "Minecraft 快节奏",
+  "description": "高对比标题、游戏动效和明确音效点，适合玩法更新与短视频切片。",
+  "tags": ["游戏", "快节奏", "竖屏可扩展"],
+  "canvas": {"width": 960, "height": 540, "frame_rate": {"num": 30, "den": 1}},
+  "duration_frames": 180,
+  "title": {
+    "title": "CUTBOT",
+    "subtitle": "AI + HUMAN EDITING",
+    "accent": "#8B7CFF",
+    "text": "#F2F0FF",
+    "title_size": 92,
+    "subtitle_size": 28,
+    "glow": true
+  },
+  "edit": {
+    "pacing": "beat_driven",
+    "music_gain_db": -12.0,
+    "sfx_gain_db": -5.0,
+    "caption_style": "bold_pop",
+    "music_tags": ["energetic", "synth"],
+    "sfx_tags": ["click", "whoosh"]
+  }
+}

@@ -1,0 +1,229 @@
+# 模型 Provider 子系统
+
+## 已实现范围
+
+Provider 层是独立的 Rust 公共模块（`cutbot_harness::providers`），提供：
+
+- 统一的文本、图片、工具调用、JSON Schema、reasoning 和用量模型；
+- OpenAI Responses、OpenAI Chat Completions、Anthropic Messages、Gemini generateContent、Ollama chat 的实际 HTTP 协议映射；
+- Azure OpenAI 与 Vertex Gemini 的独立资源路径和鉴权；
+- AWS Bedrock Converse 可选原生 SDK 适配器；
+- Provider Registry、能力覆盖、按任务路由和显式 fallback；
+- 每 Provider 并发限制、超时、有限重试、输出与总 token 预算；
+- 环境变量/文件密钥引用、错误脱敏、禁止 URL 内嵌凭据；
+- HTTP API、CLI 和 Web 控制台入口；
+- 本地 Mock 合约测试，不需要真实付费账户。
+
+**尚未发起真实 Provider 账户请求。** 当前验证的是协议与运行逻辑的 Mock 测试，不代表每家账户、每个模型或所有功能均已实测。
+
+## 两种驾驶方式
+
+CutBot 的模型接入分为两条路径，共用同一套工程状态与原生执行：
+
+- **直接 API**：CutBot 读取 `providers.toml`，通过 `ProviderRegistry` / `ProviderRouter` 调用模型，入口是 `/api/model/generate` 或 `cutbot-harness model`；
+- **外部 Agent**：Codex、Claude Code 等通过 `cutbot-harness mcp`（stdio MCP）调用 CutBot 的语义工具，模型凭据由外部 Agent 自己管理。详见 [外部 Agent 接入](MCP.md)。
+
+外部 Agent 模式不要求 CutBot 配置任何 Provider；直接 API 模式也不要求安装 Codex。
+
+## 内置 Provider Catalog
+
+没有 `providers.toml` 时使用内置目录。模型 ID 不硬编码，调用时指定，避免模型目录过期。
+
+| 协议 | Provider ID |
+|---|---|
+| `openai-responses` | `openai` |
+| `anthropic-messages` | `anthropic` |
+| `gemini-generate-content` | `gemini` |
+| `azure-openai` | `azure-openai`（需填资源与 deployment） |
+| `vertex-gemini` | `vertex-gemini`（需填 project、location 与 OAuth token） |
+| `bedrock-converse` | `aws-bedrock`（需 Cargo feature） |
+| `ollama` | `ollama` |
+| `openai-compatible` | `mistral`、`cohere`、`xai`、`deepseek`、`moonshot`、`zhipu`、`qwen`、`doubao`、`minimax`、`hunyuan`、`qianfan`、`stepfun`、`baichuan`、`yi`、`modelscope`、`openrouter`、`groq`、`together`、`fireworks`、`siliconflow`、`cerebras`、`sambanova`、`deepinfra`、`perplexity`、`github-models`、`nvidia-nim` |
+| OpenAI-compatible 本地/私有端点 | `lm-studio`、`vllm`、`llama-cpp`、`localai` |
+
+其他厂商或企业网关可在 `providers.toml` 中增加 `openai-compatible` 配置，无需修改 Rust 核心。百度千帆、腾讯混元等使用其 OpenAI 兼容端点；如果启用非兼容原生 API，应新增协议适配器，而不是修改请求字段碰运气。
+
+## 配置
+
+```bash
+cp providers.example.toml providers.toml
+# 编辑 providers.toml；该文件已被 .gitignore 排除
+```
+
+示例：
+
+```toml
+[[providers]]
+id = "openai"
+protocol = "openai-responses"
+enabled = true
+base_url = "https://api.openai.com/v1"
+api_key = { env = "OPENAI_API_KEY" }
+# default_model = "your-model-id"
+max_concurrency = 2
+timeout_seconds = 120
+
+[[providers]]
+id = "company-gateway"
+protocol = "openai-compatible"
+enabled = true
+base_url = "https://llm-gateway.example.com/v1"
+api_key = { file = "/absolute/path/to/credential" }
+
+[routing.planner]
+providers = ["openai", "company-gateway"]
+allow_fallback = false
+```
+
+支持 `api_key = { env = "NAME" }` / `{ file = "PATH" }`，OAuth 使用 `access_token` 的同两种引用。不会把密钥内容存入配置对象、状态 API、工程或操作日志。
+
+`providers.toml` 存在时会替换内置目录，便于企业只暴露允许的 Provider。也可用 `CUTBOT_PROVIDERS_CONFIG=/path/config.toml` 指定其他文件。
+
+## 能力协商
+
+统一能力：
+
+```text
+tool_calling / structured_output / vision / audio_input
+native_streaming / prompt_caching / reasoning / usage_reporting
+```
+
+OpenAI-compatible 网关与模型能力不完全一致，可在对应 Provider 下覆盖：
+
+```toml
+[providers.capabilities]
+tool_calling = true
+structured_output = false
+vision = true
+native_streaming = false
+```
+
+如果请求使用了未声明能力，调用会在本地被拒绝，不会静默降级或伪装成功。没有原生工具调用的模型，后续 Planner 可以显式采用 JSON-only 模式并解析 `ModelResponse::structured_payload()`。
+
+当前边界：
+
+- 本版实现非流式 `generate`，`native_streaming=false`；
+- `audio_input` 暂未开放；
+- Anthropic 的结构化任务使用工具调用或外层 JSON-only Planner，不假设统一的 `response_schema`；
+- Bedrock 初版是文本 Converse，工具、视觉、reasoning 和额外字段尚未开放；
+- Vertex 通过 `GOOGLE_OAUTH_ACCESS_TOKEN` 或对应 secret 文件传入短期 token，token 刷新/ADC 委托部署环境；
+- Provider 返回的模型能力与账户权限仍可能不同，以实际上游错误为准。
+
+## 路由与预算
+
+指定 Provider：
+
+```text
+ProviderRegistry::session(provider, budget)
+```
+
+按任务路由：
+
+```text
+ProviderRegistry::router().generate("planner", request, budget)
+```
+
+`allow_fallback=false` 时绝不切换到其他 Provider。即使开启，也只对网络、限流和服务端错误切换；鉴权、参数、能力和预算错误不会跨服务重试。
+
+`RunBudget`：
+
+```json
+{
+  "max_provider_calls": 3,
+  "max_output_tokens": 16384,
+  "max_total_tokens": 100000
+}
+```
+
+重试计入 `max_provider_calls`。输出限制会收紧到请求和预算中的较小值；总 token 超限后返回预算错误，同时保留已产生的真实上游用量。
+
+## CLI
+
+```bash
+# 仅查看本地配置，不调用模型
+cargo run -- providers
+cargo run -- provider-check openai
+
+# 显式调用一次模型，可能产生费用
+cargo run -- model openai YOUR_MODEL_ID '只返回一句：Provider 已接通'
+
+# Bedrock 需要启用 feature
+cargo run --features provider-bedrock -- providers
+cargo run --features provider-bedrock -- model aws-bedrock YOUR_MODEL_OR_INFERENCE_PROFILE '你好'
+```
+
+`provider-check` 的 `configured` 只表示配置和密钥引用存在，不表示网络、账户或模型已验证。`verification=configuration_only` 状态不会发起付费请求。
+
+## HTTP API
+
+### 查询 Provider
+
+```http
+GET /api/providers
+```
+
+返回 ID、协议、配置状态、能力、默认模型和适配器可用性，不返回密钥。
+
+### 指定 Provider 调用
+
+```http
+POST /api/model/generate
+Content-Type: application/json
+
+{
+  "provider": "openai",
+  "model": "YOUR_MODEL_ID",
+  "instructions": "你是剪辑规划器",
+  "messages": [
+    {"role": "user", "content": [{"type": "text", "text": "生成六秒片头计划"}]}
+  ],
+  "max_output_tokens": 1024,
+  "budget": {"max_provider_calls": 1, "max_output_tokens": 1024}
+}
+```
+
+### 按任务路由
+
+将 `"provider":"openai"` 替换为：
+
+```json
+{"task":"planner"}
+```
+
+### 图片
+
+```json
+{"type":"image_url","url":"https://example.com/frame.png"}
+```
+
+或：
+
+```json
+{
+  "type":"image_base64",
+  "media_type":"image/png",
+  "data":"BASE64_WITHOUT_DATA_URL_PREFIX"
+}
+```
+
+### 工具
+
+```json
+"tools": [{
+  "name":"apply_edit_ops",
+  "description":"Apply timeline operations",
+  "parameters":{"type":"object","properties":{"ops":{"type":"array"}},"required":["ops"]}
+}]
+```
+
+响应统一包含 `text`、`tool_calls`、`usage`、`finish_reason` 和 `request_id`。原始上游响应不会默认写入工程或日志。
+
+## 测试
+
+```bash
+cargo test
+cargo check --features provider-bedrock
+cargo test --features provider-bedrock
+```
+
+Mock 合约覆盖 OpenAI Responses、OpenAI-compatible、Anthropic、Gemini、Ollama、Azure、Vertex，以及鉴权脱敏、重试、输出预算、显式 fallback 和总 token 限制。真实账户 smoke test 必须由用户显式执行，CI 不保存密钥。

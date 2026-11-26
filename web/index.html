@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CutBot · AI + Human Editing Harness</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">C</span><div><strong>CUTBOT</strong><span>EDITING HARNESS · RUST CORE</span></div></div>
+    <div id="health" class="health" aria-label="引擎状态"></div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div>
+        <p class="eyebrow">NATIVE PROJECTS, SHARED INTENT</p>
+        <h1>AI 与人，编辑同一份工程。</h1>
+        <p class="hero-copy">CutBot 管理 Brief、风格、素材与操作记录；FilmCraft 负责时间线，EffectCraft 负责动效，CuteCube 提供可参数化动画。</p>
+      </div>
+      <div class="flow" aria-label="系统数据流">
+        <span>BRIEF</span><i>→</i><span>HARNESS</span><i>→</i><span>.ECPROJ</span><i>→</i><span>.FCPROJ</span>
+      </div>
+    </section>
+
+    <div class="workspace">
+      <section class="panel composer-panel">
+        <div class="panel-heading"><div><p class="step">01 / COMPOSE</p><h2>生成共享工程 Demo</h2></div><span class="badge">规则编译器 · 不调用模型</span></div>
+        <div class="form-grid">
+          <label>项目名称<input id="projectName" value="CutBot 双人剪辑 Demo" maxlength="120"></label>
+          <label>片头文字<input id="projectTitle" value="CUTBOT" maxlength="160"></label>
+        </div>
+        <label>剪辑 Brief<textarea id="projectBrief" rows="3">生成一条六秒样片：底片、可编辑动效标题、配乐与音效。所有素材均为本机合成。</textarea></label>
+        <div class="field-label">选择风格模板</div>
+        <div id="presetList" class="preset-list"></div>
+        <div class="form-grid">
+          <label>配乐库<select id="musicSelect"></select></label>
+          <label>音效库<select id="sfxSelect"></select></label>
+        </div>
+        <div class="cutecube-row">
+          <label class="check"><input id="useCutecube" type="checkbox"> 调用 CuteCube 透明动效</label>
+          <label class="template-id">模板编号<input id="cutecubeTemplate" type="number" value="34" min="1"></label>
+          <button id="searchAnimations" class="button button-ghost" type="button">搜索模板</button>
+        </div>
+        <div id="animationResults" class="animation-results" hidden></div>
+        <button id="generate" class="button button-primary button-large" type="button">生成 .fcproj + .ecproj + 成片</button>
+        <div id="status" class="status" role="status" aria-live="polite">引擎检查中…</div>
+      </section>
+
+      <section class="panel preview-panel">
+        <div class="panel-heading"><div><p class="step">02 / REVIEW</p><h2>预览与原生工程</h2></div><span id="projectRevision" class="badge">NO PROJECT</span></div>
+        <div id="emptyProject" class="empty-state"><div class="empty-icon">▶</div><p>生成后，在这里检查成片，并分别用 FilmCraft 与 EffectCraft 继续编辑。</p></div>
+        <div id="projectView" hidden>
+          <video id="previewVideo" controls playsinline preload="metadata"></video>
+          <div id="nativeProjects" class="native-projects"></div>
+          <details class="marker-box">
+            <summary>向 FilmCraft 写入审阅标记</summary>
+            <p>这是交替编辑 Demo：写入前请先保存并关闭桌面中的该工程，避免两个会话互相覆盖。</p>
+            <div class="marker-form"><input id="markerName" value="人工审阅点" aria-label="标记名称"><input id="markerSeconds" type="number" value="2" min="0" step="0.1" aria-label="标记秒数"><button id="addMarker" class="button button-ghost">写入标记</button></div>
+            <input id="markerComment" value="在 CutBot 中添加，重新打开 FilmCraft 工程即可看到。" aria-label="标记说明">
+          </details>
+        </div>
+        <div id="operations" class="operations"></div>
+      </section>
+    </div>
+
+    <section class="panel library-panel">
+      <div class="panel-heading"><div><p class="step">03 / YOUR LIBRARY</p><h2>用户音效与配乐库</h2></div><span class="badge">本机保存 · 标签检索 · 可试听</span></div>
+      <div class="library-tools">
+        <input id="librarySearch" placeholder="搜索名称或标签，例如 whoosh" aria-label="搜索音频库">
+        <select id="libraryKind" aria-label="筛选音频类型"><option value="all">全部</option><option value="music">配乐</option><option value="sfx">音效</option></select>
+        <label class="button button-upload">导入音频<input id="audioFile" type="file" accept="audio/*,.wav,.mp3,.ogg,.flac,.aac,.m4a" hidden></label>
+        <select id="uploadKind" aria-label="导入类型"><option value="music">作为配乐</option><option value="sfx">作为音效</option></select>
+        <input id="uploadTags" placeholder="标签，用逗号分隔" aria-label="导入标签">
+      </div>
+      <div id="libraryList" class="library-list"></div>
+    </section>
+
+    <section class="panel provider-panel">
+      <div class="panel-heading"><div><p class="step">04 / MODEL PROVIDERS</p><h2>模型 Provider 与任务路由</h2></div><span id="providerSummary" class="badge">配置检查中…</span></div>
+      <div id="providerList" class="provider-list"></div>
+      <details class="model-console">
+        <summary>直接 API 调用测试（可能产生费用）</summary>
+        <p>密钥仅从本机 providers.toml 引用的环境变量或 secret 文件读取；此处不会接收或显示密钥。点击生成才会请求上游。</p>
+        <div class="model-form">
+          <label>Provider<select id="modelProvider"></select></label>
+          <label>模型 ID<input id="modelName" placeholder="填写该 Provider 的模型或推理配置 ID"></label>
+        </div>
+        <label>测试 Prompt<textarea id="modelPrompt" rows="2">请用一句中文说明：你在 AI 剪辑 harness 中负责什么？</textarea></label>
+        <button id="generateModel" class="button button-ghost" type="button">显式调用模型 · 最多 1024 输出 token · 单次请求</button>
+        <pre id="modelResponse" class="model-response" aria-live="polite"></pre>
+      </details>
+    </section>
+
+    <section class="architecture-note">
+      <strong>为什么不是再造一个剪辑器？</strong>
+      <p>CutBot 的唯一事实来源是项目清单与操作日志；画面与时间线仍由成熟原生引擎负责。后续模型只需产生同类结构化操作，不必生成 FFmpeg 脚本或重写整个工程。</p>
+    </section>
+  </main>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
