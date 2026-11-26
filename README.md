@@ -184,6 +184,7 @@ python3 scripts/verify-demo.py --cutecube
 
 ## 文档
 
+- [项目架构与原理总览](docs/OVERVIEW.md)
 - [架构与项目边界](docs/ARCHITECTURE.md)
 - [模型 Provider 接入](docs/PROVIDERS.md)
 - [外部 Agent / Codex MCP 接入](docs/MCP.md)
