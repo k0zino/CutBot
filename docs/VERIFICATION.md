@@ -9,22 +9,27 @@ cd /path/to/CutBot
 cargo check
 cargo test
 cargo test --features provider-bedrock
+npm --prefix desktop test
 python3 scripts/verify-providers.py
 python3 scripts/verify-mcp.py
+python3 scripts/verify-projects.py
 python3 scripts/verify-demo.py --cutecube
+cargo build --locked
+python3 scripts/verify-motion.py --cutecube
+python3 scripts/verify-filmcraft-live.py
 ```
 
 本轮结果：
 
-- 默认构建 `25 passed`：18 项 Provider/公共模块测试 + 7 项剪辑/MCP 测试；`provider-bedrock` 构建 `26 passed`；
+- 默认构建 `31 passed`：18 项 Provider/公共模块测试 + 13 项剪辑、MCP、HTTP、动效策略和提示词库测试；启用 `provider-bedrock` 时 `32 passed`；
 - `minecraft-fast`：180 帧、30fps、5 个 clips；加入 CuteCube 后 6 个 clips；
 - `clean-explainer`：180 帧、30fps、5 个 clips；
 - `cinematic`：144 帧、24fps、5 个 clips；
-- 每个项目都有有效 `.fcproj`、`.ecproj`、预览 PNG 和带音频 MP4；
-- `cinematic` 的 `ROUNDTRIP` 测试真实修改 `.ecproj`，同步后透明 MOV 改变，revision 从 2 到 3，旧 MOV 保存在 `history/revision-3/`；
+- 每个项目都有有效 `.fcproj`、`.ecproj`、预览 PNG 和带 AAC 音轨的 H.264 MP4；`ffprobe` 核对画幅、帧率、帧数和透明中间片格式；
+- `cinematic` 的 `ROUNDTRIP` 测试真实修改 `.ecproj`，同步后透明 MOV 与成片预览改变，revision 从 2 到 3，旧 MOV 保存在 `history/revision-3/`；
 - 全量脚本输出 `pass: true`。
 
-脚本可重复运行，项目和媒体均写入 `.cache/acceptance/`，不会覆盖正式 Demo 或用户工程。
+脚本可重复运行，生成与写入测试均用 `.cache/` 下的隔离目录，不覆盖正式 Demo 或用户工程。原生 MCP 检查可只读使用现有工程。
 
 ## 三引擎实测
 
@@ -49,10 +54,11 @@ sourceOut = 626572800000 ticks
 使用真实 Chromium / Playwright 检查：
 
 - 三个风格模板；
-- FilmCraft、EffectCraft、CuteCube 三个已配置引擎状态；
-- 两份原生工程卡片；
+- CuteCube 配置本身不亮绿灯；认证探测成功后显示已连通，服务停止后再次检查显示未连通；
+- 两份原生工程已按文件列出，可打开或下载；
 - 两个内置音频；
-- 项目 revision 与操作记录；
+- 历史工程切换，预览首图、下载、标记操作跟随所选工程；旧 revision 提示冲突；
+- 筛选音频库及切换审阅工程不重置已选配乐；
 - 空状态不会与预览同时显示；
 - 无 JavaScript console error。
 
@@ -68,7 +74,30 @@ content-range: bytes 0-1023/9319707
 content-length: 1024
 ```
 
-通过 API 写入 `API 审阅点` 后，再次运行 `filmcraft.cli inspect sequence`，标记确实存在于原生 `.fcproj`，不只是 CutBot 的日志。
+`python3 scripts/verify-projects.py` 用真实原生引擎复现并验证：
+
+- A 使用两条 9 秒音频，配乐和从 0.5 秒开始的音效都被裁到 6 秒结束；`final.mp4` 为 180 帧；
+- 生成 B 后，A 的媒体仍可按 ID 读取，A 页的标记只出现在原生 A 时间线；相同旧 revision 的标记、回同步都被拒绝；
+- B 为默认工程时仍不能删除 A 的配乐和音效；未用音频可删；
+- FFprobe 故障时新工程不会被激活，回同步不会推进 revision，旧四份媒体保持不变；
+- stdio MCP 能重渲染非默认历史工程并保留旧产物，再用旧 revision 回同步会被拒绝；
+- 原生时间线读出与 CLI 一致；Web 和 MCP 改片头可读回同一原生文字，只有目标工程的成片和 revision 改变；
+- 不符的原文字被拒绝；FFprobe 故障时暂存的 `.ecproj` 不发布，原工程、媒体和 revision 不变。
+
+## Electron 桌面包回归
+
+- `npm --prefix desktop test`：Rust 绑定动态回环端口，带会话头才能读页面和 bootstrap；关闭启动管道后端口释放。Rust 单测还检查 HTTP 请求断开不会取消已接受的写入。
+- 打包版复现「素材库 → 导入音频」弹窗遮罩在系统关闭按钮前断开的亮块。修复后截取含原生按钮的实际 Linux 窗口：深色与浅色主题下，网页标题栏和原生按钮区底色相同，只有内容区变暗；弹窗打开时页面标题栏控件不能被点击。普通 Firefox 无窗口按钮覆盖，仍用整页弹窗遮罩；同时验证了窄窗底部导航和偏好设置。
+- Linux x64 打包版在启用沙箱的情况下用 Playwright 验证过：播放、拖动、全屏与 MP4 / `.ecproj` 下载；音频导入、筛选、试听和引用保护；切换工程、原生时间线定位、写标记、回同步和改片头。
+- 测试通过一个隔离的 stdio MCP 客户端提交片头修改和审阅标记，工作台自动跟上真实 revision；文字差异、标记和 1.5 秒处播放头一致。没有发起模型请求，也没有改动原有工程。
+- 在 1440、1280、940、780、390、320px 宽度验收工作台，无整页横向溢出。桌面时间线铺满编辑区，可鼠标拖动或键盘调整／复位上下分隔；小窗滚动轨道时刻度保持可见。拖动不写工程，标记弹窗取消不写入，确认后读回原生标记。
+- 动效方案确认、提示词创建/重载/搜索/修改/删除及填入模型测试也已验证（无 `/api/model/generate` 请求）；关闭工作台后私有端口释放。
+
+## 动效策略与 FilmCraft 会话
+
+- `verify-motion.py --cutecube` 在隔离的 CuteCube 服务上读到 #34 三件默认资源；拒绝被篡改的确认方案，真实渲染后验证原生 `V3 / 3 秒 / 74 帧` 和 180 帧成片；素材存入自己的工程。九宫格匹配超出槽位，改用 `CutBot Highlight`；脚本用 EffectCraft 修改文字后读回、同步并保留旧 MOV。无 `--cutecube` 时可验证目录不可用仍有可编辑提示。
+- `verify-filmcraft-live.py` 在 Linux 桌面上启动 FilmCraft `0.20.1`：核对真实 Program 像素、双向播放位置、帧对齐、原生选区、未保存变更、只保存副本、旧 revision 拒绝和 Save As 断开。关闭 CutBot core 后原生编辑器仍响应。测试中的连续 HTTP 取帧 4 张约 1.15 秒；工作台特意节流，这不是视频流。本机 Snap 的音频输出未通过校验（原生进程报告无可用输出设备），镜像本身不传音。
+- 打包版工作台实测在会话镜像中用进度条和协作标记定位，随后在 FilmCraft 停用片头，画面和轨道都变更且显示「未保存」；切到其他工程使用其 MP4，另存为后回退 MP4，不推进注册工程 revision。
 
 ## 修复过的真实问题
 
@@ -97,10 +126,10 @@ content-length: 1024
 `python3 scripts/verify-mcp.py` 启动真实 `cutbot-harness mcp` 子进程，验证：
 
 - `initialize` 协商 `2025-06-18` 与 `2025-11-25`，告知 serverInfo 和 tools capability；
-- `tools/list` 返回 10 个工具，名称唯一，全部为严格 object Schema；
+- `tools/list` 返回 11 个工具，名称唯一，全部为严格 object Schema；
 - 隔离数据目录下 `get_project_context` 返回空工程、引擎状态和 Provider 摘要；
 - `list_audio_library` 能按类型和关键词检索内置音效；
-- 无工程时写入工具返回 `isError`，未知参数被拒绝；
+- 写入工具 Schema 必填 `project_id + expected_revision`；缺参数或指定不存在的工程会被拒绝；
 - 未知方法返回 JSON-RPC `-32601`；
 - 在真实 `data/` 工程上调用 FilmCraft / EffectCraft inspect，返回真实 sequence 与 activeComposition；
 - 工具结果不包含密钥字段。
@@ -109,8 +138,8 @@ content-length: 1024
 
 ## 尚未覆盖
 
-- 未自动打开真实桌面窗口做人工交互验收；“打开原生工程”按钮只负责请求本机应用启动；
+- 已在 Linux 自动化环境操作真实桌面窗口；未验收其他平台的窗口管理、系统音频与原生安装套件；
 - 未做 CLI 与 GUI 同时写同一项目的并发测试，因为当前明确不支持这种用法；
 - 未测试所有 CuteCube 付费模板、所有 EffectCraft 效果和真实摄影素材；
-- 未接入大模型，因而没有 token 或 AI 成片质量基准；
+- 已接入 Provider API 但未将模型输出用于自动剪辑，因而没有 AI 成片质量或 token 效益基准；
 - 未进行响度听感、跨平台安装包和长期渲染压力测试。

@@ -7,19 +7,22 @@
 - **CuteCube**：通过本机 MCP 搜索模板并渲染透明动画素材；
 - **CutBot**：Brief、风格预设、用户音效/配乐库、精确时间、操作日志、同步和验收。
 
-![CutBot 控制台](docs/images/console-full.png)
+![CutBot 桌面工作台：成片、原生时间线与协作记录](docs/images/console-full.png)
 
 ## 已实现
 
 - 三种数据化风格预设：Minecraft 快节奏、清爽知识解说、电影感纪录；
 - 真实生成 EffectCraft 动效工程和 ProRes 4444 Alpha 视频；
 - 真实生成 FilmCraft 多轨工程、预览 PNG 和带音频 MP4；
-- 可选调用 CuteCube MCP，把透明动效放入独立视频轨道，并按实际帧数裁切；
+- 亮点动效支持先查免费 CuteCube 模板，核对用途、时长和默认素材后明确选择；不匹配时可用 EffectCraft 可编辑提示填同一槽位；
 - 用户音频上传、音乐/音效分类、标签、搜索、试听和删除；
-- `project.json + operations.jsonl` 项目清单与 revision 操作日志；
+- `project.json + operations.jsonl` 项目清单与 revision 操作日志；标记、渲染和回同步绑定工程 ID 与预期 revision；
 - EffectCraft 人工修改后的重渲回同步，旧媒体进入 `history/revision-*`；
 - FilmCraft 审阅标记写入；
-- 轻量 Web 控制台和支持 Range 的本地媒体预览；
+- Electron 桌面端与浏览器共用无框架工作台，监视器、时间线和协作记录同屏；桌面端可镜像 FilmCraft 活动会话的原生 Program 面板；
+- 本机提示词库支持分类、搜索、保存、修改、删除和填入模型测试表单；操作本身不调用模型；
+- 工作台内可定位 FilmCraft 片段、写入审阅标记，以及修改受支持的 EffectCraft 片头文字并重渲；
+- 协作面板跟踪当前工程已提交的 revision，区分人工、系统和外部 Agent（MCP），显示标记位置和片头文字前后对比；
 - CLI、自动验收脚本与整数时间测试；
 - 多 Provider 模型接入：OpenAI、Anthropic、Gemini、Azure、Vertex、OpenAI-compatible、Ollama，以及可选 Bedrock；
 - Provider 能力协商、任务路由、并发/重试/预算、密钥引用、HTTP/CLI/Web 调用与 Mock 合约测试。
@@ -30,8 +33,8 @@
 
 ### 依赖
 
-- Rust 2024 工具链；
-- FFmpeg / FFprobe；
+- Rust 2024 工具链（至少 Rust 1.89，推荐当前 stable）；
+- FFmpeg / FFprobe（导出验收必需）；
 - FilmCraft 桌面或 CLI（本机验证版本 `0.20.1`）；
 - EffectCraft CLI（本机验证版本 `0.25.1`）；
 - 可选：CuteCube 源码或桌面版。
@@ -52,16 +55,33 @@ export EFFECTCRAFT_CLI=/path/to/effectcraft-cli
 export EFFECTCRAFT_DESKTOP=/path/to/effectcraft
 ```
 
-### 启动
+### 启动桌面版
+
+需要 Node.js 22.12+（当前验证平台为 Linux x64）：
+
+```bash
+npm --prefix desktop ci
+npm --prefix desktop start
+```
+
+Electron 打开独立窗口，自动启动 Rust 核心；不用另开浏览器或运行 `serve`。开发版沿用仓库的 `data/` 和引擎配置。关窗后停止本地服务，已经接受的原生写入会先完成。
+
+桌面和浏览器共用无框架的 HTML/CSS/JS。标题栏和偏好设置参考 Adwaita 的布局，不依赖 GTK。Linux 将原生窗口按钮放进同一标题行；macOS 和 Windows 保留平台原生窗口框，目前尚未验收其安装包和引擎链路。
+
+```bash
+npm --prefix desktop run pack
+```
+
+打包产物在 `target/desktop/CutBot-linux-x64/`（目录名称随平台和架构变化）。已有可信的官方 Electron ZIP 时，可设置 `ELECTRON_ZIP_DIR` 指向其所在目录，避免打包时重复下载。包内包含 Electron 和 Rust 核心，仍需单独安装 FFmpeg、FFprobe 和剪辑引擎。打包版默认使用用户目录下 `CutBot/workspace`；设置 `CUTBOT_ROOT` 可沿用现有工作区，`CUTBOT_DATA_DIR` 可单独指定数据目录。Linux 需要系统支持 Chromium 沙箱：若发行版限制用户命名空间，需从可信安装目录正确安装 Electron 的沙箱 helper，不要关闭沙箱。
+
+### 启动浏览器版（可选）
 
 ```bash
 cargo run -- doctor
 cargo run -- serve --port 8787
 ```
 
-打开 <http://127.0.0.1:8787>。
-
-数据默认写入 `data/`，可用 `CUTBOT_DATA_DIR` 隔离。`target/`、`data/`、`.cache/` 和 `.runtime/` 均不进入版本控制。
+打开 <http://127.0.0.1:8787>。数据默认写入 `data/`。`target/`、`data/`、`.cache/` 和 `.runtime/` 均不进入版本控制。
 
 ### 可选：启动隔离 CuteCube MCP
 
@@ -72,7 +92,7 @@ cargo run -- serve --port 8787
 ./scripts/dev-cutecube.sh
 ```
 
-该脚本使用 `.runtime/cutecube-data`，不会修改 CuteCube 用户工程或正式数据；CutBot 自动读取其中的本机 token，不打印密钥。然后在控制台勾选“调用 CuteCube 透明动效”，默认模板为免费的 `#34`。
+该脚本使用 `.runtime/cutecube-data`，不会修改 CuteCube 用户工程或正式数据；CutBot 自动读取其中的本机 token，不打印密钥。在「偏好设置 → 引擎与工具」可显式检查 CuteCube MCP 连通性，不渲染动效或调用模型。「新建样片 → 亮点动效」需先选用途，再确认已核对的模板或 EffectCraft 方案。
 
 连接已经运行的 CuteCube 桌面 MCP 时，改为：
 
@@ -98,7 +118,7 @@ cp providers.example.toml providers.toml
 cargo run -- model openai YOUR_MODEL_ID '只返回一句：Provider 已接通'
 ```
 
-Web 控制台底部也可选择 Provider、填写模型 ID 并显式测试。详见 [Provider 接入、能力边界与 API](docs/PROVIDERS.md)。
+在「偏好设置 → 测试模型连接」也可选择 Provider、填写模型 ID 并显式测试。详见 [Provider 接入、能力边界与 API](docs/PROVIDERS.md)。
 
 ### 配合 Codex / Claude Code
 
@@ -127,8 +147,9 @@ cargo run -- demo --preset minecraft-fast --title CUTBOT
 # 加入 CuteCube 透明动效
 cargo run -- demo --preset minecraft-fast --title CUTBOT --cutecube
 
-# 人在 EffectCraft 保存修改后，重渲并同步回 FilmCraft
-cargo run -- sync
+# 在 EffectCraft 保存并关闭两个桌面工程后，重渲并同步回 FilmCraft
+# 变量取自 demo 输出或 GET /api/bootstrap 中目标工程的 id、revision
+cargo run -- sync --project-id "$PROJECT_ID" --expected-revision "$REVISION"
 
 # 搜索 CuteCube 模板
 cargo run -- animations '物品'
@@ -156,18 +177,35 @@ filmcraft-gain.jsonl
 history/revision-*/          回同步前的媒体版本
 ```
 
-`.ecproj` 是可编辑动效源，`.fcproj` 是可编辑时间线源，透明 MOV 是两者之间的渲染边界。人在 EffectCraft 保存后点击“同步动效”，即可从最新 `.ecproj` 重建 MOV 和当前时间线的成片。
+`.ecproj` 是可编辑动效源，`.fcproj` 是可编辑时间线源，透明 MOV 是两者之间的渲染边界。人在 EffectCraft 保存后点击“同步动效”，即可从保存的 `.ecproj` 重建 MOV 和**所选工程**的成片。新的 Demo 通过原生检查及 FFprobe 验收后才会默认打开。配乐与音效不会拉长预设；删除音频前会检查所有已登记工程的素材引用。
 
-**当前是交替编辑，不是实时多人协作。** 执行 CLI 写入或回同步前，应保存并关闭桌面里的同一工程。FilmCraft CLI 的文件锁只协调 CLI 进程，不能阻止桌面会话覆盖文件。实时编辑应改用桌面 control channel / MCP bridge，让唯一活动会话接收操作。
+桌面工作台左侧切工程，上方看监视器和协作记录，下方是通栏时间线／合成。拖动中间分隔条调整上下高度，双击恢复；键盘聚焦分隔条后也可用上下键调整、回车恢复。窄窗口改用工程选择框，不需要横向滚动整页。
+
+工作台可在同一监视器切换 **导出 MP4** 和 **FilmCraft 会话**。MP4 模式标明导出 revision；FilmCraft 模式打开当前工程的预览副本，定时取原生 Program 面板的画面，读取活动序列、播放头、选区和未保存状态。可在 CutBot 播放、暂停、定位；在 FilmCraft 编辑，镜像读取变化。它不是流畅视频流，不传音；最小化、隐藏 Program 或关闭/切换原生工程时可退回 MP4。FilmCraft 的保存只写 `cutbot-preview-*.fcproj`，关闭 CutBot 不会关闭原生窗口或覆盖原件。副本隔离时间线文件，不复制媒体素材。
+
+切到 EffectCraft 合成可查看图层和最近一次渲染的片头预览，并编辑 `CutBot Title` 合成中唯一、未动画化且不受表达式驱动的 `Title` 文字层。写入后读回 `.ecproj`，通过成片验收才提交；旧工程与媒体进 `history/`。
+
+**新建样片 → 亮点动效**：预留 `3–6 秒 / V3`，先选用途再点「查看方案」。如「依次展示三件资源」可选免费模板 `#34`，确认金锭、钻石和铁锭后再生成。九宫格配方默认素材或时长不合适时，可选择 EffectCraft 并输入画面上的提示。它会创建同一 `.ecproj` 内的 `CutBot Highlight` 合成；在 EffectCraft 可改文字和关键帧，保存关闭后用「同步动效」重渲。查找不产生渲染和模型调用，确认方案变化时不悄悄换模板。
+
+**提示词**：条目和修改 revision 存在本机 `prompt-library.json`。选择「填入模型测试」只复制正文到待编辑表单；必须再显式点击调用按钮才会请求已配置的 Provider。不要在提示词内保存密钥。
+
+`POST /api/projects/{project_id}/marker`、`/sync/effectcraft` 和 `/effectcraft/title` 写入都要求 `expected_revision`；改片头还要求 `expected_title`。冲突返回 `409`，不会静默重试或写到另一个工程。媒体与原生视图也按 `project_id` 区分。
+
+**已登记原件仍是交替编辑，不是实时共编。** CutBot 用文件锁协调 Web / CLI / stdio MCP，FilmCraft 和 EffectCraft 的桌面进程不受这把锁保护。执行写入或回同步前，请保存并关闭对应原件；独立的 FilmCraft 预览副本不参与这些写入。协作面板展示已验证的提交，不把副本草稿或模型生成过程算成已修改工程，也不会自行调用模型。[完整编辑器接入与实时变更预览计划](docs/ROADMAP.md#协作工作台--下一步)。
 
 ## 验证
 
 ```bash
 cargo test
 cargo test --features provider-bedrock
+npm --prefix desktop test
 python3 scripts/verify-providers.py
 python3 scripts/verify-mcp.py
+python3 scripts/verify-projects.py
 python3 scripts/verify-demo.py --cutecube
+# 先 cargo build；FilmCraft bridge 验收需要原生桌面环境
+python3 scripts/verify-filmcraft-live.py
+python3 scripts/verify-motion.py --cutecube
 ```
 
 `--cutecube` 需要先在另一个终端启动 `./scripts/dev-cutecube.sh`（隔离数据目录，不会修改 CuteCube 用户工程）。
@@ -175,9 +213,10 @@ python3 scripts/verify-demo.py --cutecube
 验收脚本在 `.cache/acceptance/` 创建隔离项目，真实检查：
 
 - 30fps 项目 180 帧，24fps 项目 144 帧；
-- 时间线 clips 数、帧率、原生 JSON 和最终视频；
+- 时间线 clips 数、帧率、原生 JSON、最终视频编码/尺寸/帧数和 AAC 音轨；
 - CuteCube 透明片段的精确帧数；
 - 人工修改 `.ecproj` 后的回同步、媒体变化和 revision 历史；
+- 旧页面写入正确工程、过期 revision 的拒绝、历史工程音频保护、9 秒音频的裁切和验收失败时保留旧产物；
 - stdio MCP 的协议协商、工具 Schema、真实原生 inspect 与只读/写入边界。
 
 详见 [验证记录](docs/VERIFICATION.md)。

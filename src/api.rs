@@ -1,25 +1,33 @@
-use std::sync::Arc;
+use std::{future::Future, sync::Arc, time::Duration};
 
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{header, Request, StatusCode},
+    http::{header, HeaderValue, Request, StatusCode},
+    middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{delete, get, post},
-    Json, Router,
+    routing::{delete, get, post, put},
+    Extension, Json, Router,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use uuid::Uuid;
 
 use cutbot_harness::providers::{ModelRequest, RunBudget};
-use crate::{app::AppState, domain::{AudioKind, DemoRequest, MarkerRequest}};
+use crate::{adapters::filmcraft_live::{LiveError, TransportRequest}, app::AppState, domain::{Actor, AudioKind, Bootstrap, DemoRequest, MarkerRequest, ProjectTarget, StateError}, prompts::{self, PromptError}};
 
-pub fn router(state: Arc<AppState>) -> Router {
-    Router::new()
+#[derive(Clone, Copy)]
+struct DesktopSurface(bool);
+
+const DESKTOP_SESSION_HEADER: &str = "x-cutbot-desktop-session";
+
+pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<HeaderValue>) -> Router {
+    let router = Router::new()
         .route("/", get(index))
-        .route("/app.js", get(javascript))
+        .route("/app.js", get(app_script))
+        .route("/native-view.js", get(native_view_script))
         .route("/styles.css", get(stylesheet))
         .route("/favicon.svg", get(favicon))
         .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
@@ -28,21 +36,58 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/model/generate", post(generate_model))
         .route("/api/bootstrap", get(bootstrap))
         .route("/api/project/demo", post(generate_demo))
-        .route("/api/project/sync/effectcraft", post(sync_effectcraft))
-        .route("/api/project/marker", post(add_marker))
-        .route("/api/project/open/{engine}", post(open_native))
-        .route("/api/project/artifact/{role}", get(artifact))
+        .route("/api/motion/plan", get(motion_plan))
+        .route("/api/projects/{project_id}/revision", get(project_revision))
+        .route("/api/projects/{project_id}/inspect/{engine}", get(inspect_workspace))
+        .route("/api/projects/{project_id}/effectcraft/title", post(edit_title))
+        .route("/api/projects/{project_id}/sync/effectcraft", post(sync_effectcraft))
+        .route("/api/projects/{project_id}/marker", post(add_marker))
+        .route("/api/projects/{project_id}/open/{engine}", post(open_native))
+        .route("/api/projects/{project_id}/artifact/{role}", get(artifact))
         .route("/api/library/upload", post(upload_audio))
         .route("/api/library/{id}", delete(delete_audio))
         .route("/api/library/{id}/media", get(audio))
-        .route("/api/cutecube/animations", get(cutecube_animations))
-        .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
-        .with_state(state)
+        .route("/api/prompts", get(list_prompts).post(create_prompt).layer(DefaultBodyLimit::max(32 * 1024)))
+        .route("/api/prompts/{id}", put(update_prompt).delete(delete_prompt).layer(DefaultBodyLimit::max(32 * 1024)))
+        .route("/api/cutecube/health", get(check_cutecube))
+        .route("/api/cutecube/animations", get(cutecube_animations));
+    let desktop = desktop_key.is_some();
+    let router = if desktop {
+        router
+            .route("/api/projects/{project_id}/live", post(start_live))
+            .route("/api/projects/{project_id}/live/{session_id}/frame", get(live_frame))
+            .route("/api/projects/{project_id}/live/{session_id}/timeline", get(live_timeline))
+            .route("/api/projects/{project_id}/live/{session_id}/transport", post(live_transport))
+    } else { router };
+    let router = router.layer(DefaultBodyLimit::max(256 * 1024 * 1024))
+        .layer(Extension(writes))
+        .layer(Extension(DesktopSurface(desktop)))
+        .with_state(state);
+    if let Some(key) = desktop_key {
+        router.layer(middleware::from_fn(move |mut request: Request<Body>, next: Next| {
+            let authorized = request.headers_mut().remove(DESKTOP_SESSION_HEADER).as_ref() == Some(&key);
+            async move {
+                if !authorized { return StatusCode::UNAUTHORIZED.into_response(); }
+                next.run(request).await
+            }
+        }))
+    } else {
+        router
+    }
 }
 
-async fn index() -> Html<&'static str> { Html(include_str!("../web/index.html")) }
-async fn javascript() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../web/app.js"))
+async fn index() -> impl IntoResponse {
+    const CSP: &str = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+    ([(header::CONTENT_SECURITY_POLICY, CSP)], Html(include_str!("../web/index.html")))
+}
+async fn app_script() -> impl IntoResponse {
+    javascript(include_str!("../web/app.js"))
+}
+async fn native_view_script() -> impl IntoResponse {
+    javascript(include_str!("../web/native-view.js"))
+}
+fn javascript(source: &'static str) -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], source)
 }
 async fn stylesheet() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("../web/styles.css"))
@@ -78,45 +123,187 @@ async fn generate_model(
     Ok(Json(state.generate_model(request.provider.as_deref(), request.task.as_deref(), request.request, request.budget).await?))
 }
 
-async fn bootstrap(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, AppError> {
-    Ok(Json(state.bootstrap().await?))
+#[derive(Deserialize)]
+struct ProjectSelection { project_id: Option<Uuid> }
+
+#[derive(Serialize)]
+struct BootstrapResponse {
+    #[serde(flatten)]
+    workspace: Bootstrap,
+    live_filmcraft: bool,
+}
+
+async fn bootstrap(
+    State(state): State<Arc<AppState>>,
+    Extension(desktop): Extension<DesktopSurface>,
+    Query(selection): Query<ProjectSelection>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(Json(BootstrapResponse {
+        workspace: state.bootstrap(selection.project_id).await?,
+        live_filmcraft: desktop.0 && state.config.filmcraft_desktop.is_some(),
+    }))
+}
+
+async fn project_revision(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    let revision = match state.store.lock_reads().await {
+        Ok(_guard) => Some(state.store.project(project_id).await?.revision),
+        Err(error) if matches!(error.downcast_ref::<StateError>(), Some(StateError::Busy)) => None,
+        Err(error) => return Err(error.into()),
+    };
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({"revision":revision}))))
+}
+
+async fn inspect_workspace(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, engine)): Path<(Uuid, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let view = tokio::time::timeout(Duration::from_secs(15), state.inspect_workspace(project_id, &engine))
+        .await.map_err(|_| anyhow::anyhow!("native inspection timed out"))??;
+    Ok(Json(view))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MotionQuery {
+    preset_id: String,
+    scene: crate::motion::Scene,
+}
+
+async fn motion_plan(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<MotionQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(state.motion_plan(&query.preset_id, query.scene).await?)))
 }
 
 async fn generate_demo(
     State(state): State<Arc<AppState>>,
+    Extension(writes): Extension<Arc<Semaphore>>,
     Json(request): Json<DemoRequest>,
 ) -> Result<impl IntoResponse, AppError> {
-    Ok(Json(state.generate_demo(request).await?))
+    Ok(Json(complete_write(writes, async move { state.generate_demo(request).await }).await?))
 }
 
-async fn sync_effectcraft(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, AppError> {
-    Ok(Json(state.sync_effectcraft().await?))
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevisionPrecondition { expected_revision: u64 }
+
+async fn start_live(
+    State(state): State<Arc<AppState>>,
+    Extension(writes): Extension<Arc<Semaphore>>,
+    Path(project_id): Path<Uuid>,
+    Json(request): Json<RevisionPrecondition>,
+) -> Result<impl IntoResponse, AppError> {
+    let target = ProjectTarget { project_id, expected_revision: request.expected_revision };
+    Ok(Json(complete_write(writes, async move { state.live_filmcraft.start(&state.config, &state.store, target).await }).await?))
+}
+
+async fn live_frame(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, session_id)): Path<(Uuid, Uuid)>,
+) -> Result<impl IntoResponse, AppError> {
+    let (status, png) = state.live_filmcraft.frame(project_id, session_id).await?;
+    let mut response = ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")], png).into_response();
+    let metadata = serde_json::to_string(&status).map_err(anyhow::Error::from)?;
+    response.headers_mut().insert("x-cutbot-live-state", HeaderValue::from_str(&metadata).map_err(anyhow::Error::from)?);
+    Ok(response)
+}
+
+async fn live_timeline(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, session_id)): Path<(Uuid, Uuid)>,
+) -> Result<impl IntoResponse, AppError> {
+    let timeline = state.live_filmcraft.timeline(project_id, session_id).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(timeline)))
+}
+
+async fn live_transport(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, session_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<TransportRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(Json(state.live_filmcraft.transport(project_id, session_id, request).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditTitle {
+    expected_revision: u64,
+    expected_title: String,
+    title: String,
+}
+
+async fn edit_title(
+    State(state): State<Arc<AppState>>,
+    Extension(writes): Extension<Arc<Semaphore>>,
+    Path(project_id): Path<Uuid>,
+    Json(request): Json<EditTitle>,
+) -> Result<impl IntoResponse, AppError> {
+    let target = ProjectTarget { project_id, expected_revision: request.expected_revision };
+    Ok(Json(complete_write(writes, async move {
+        state.set_effectcraft_title_as(target, Actor::Human, &request.expected_title, &request.title).await
+    }).await?))
+}
+
+async fn sync_effectcraft(
+    State(state): State<Arc<AppState>>,
+    Extension(writes): Extension<Arc<Semaphore>>,
+    Path(project_id): Path<Uuid>,
+    Json(request): Json<RevisionPrecondition>,
+) -> Result<impl IntoResponse, AppError> {
+    let target = ProjectTarget { project_id, expected_revision: request.expected_revision };
+    Ok(Json(complete_write(writes, async move { state.sync_effectcraft_as(target, Actor::Human).await }).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarkerWrite {
+    expected_revision: u64,
+    name: String,
+    #[serde(default)]
+    comment: String,
+    ticks: i64,
 }
 
 async fn add_marker(
     State(state): State<Arc<AppState>>,
-    Json(request): Json<MarkerRequest>,
+    Extension(writes): Extension<Arc<Semaphore>>,
+    Path(project_id): Path<Uuid>,
+    Json(request): Json<MarkerWrite>,
 ) -> Result<impl IntoResponse, AppError> {
-    Ok(Json(state.add_marker(request).await?))
+    let target = ProjectTarget { project_id, expected_revision: request.expected_revision };
+    let marker = MarkerRequest { name: request.name, comment: request.comment, ticks: request.ticks };
+    Ok(Json(complete_write(writes, async move { state.add_marker_as(target, Actor::Human, marker).await }).await?))
 }
-
-#[derive(Deserialize)]
-struct OpenParams { engine: String }
 
 async fn open_native(
     State(state): State<Arc<AppState>>,
-    Path(params): Path<OpenParams>,
+    Path((project_id, engine)): Path<(Uuid, String)>,
 ) -> Result<impl IntoResponse, AppError> {
-    Ok(Json(serde_json::json!({"message":state.open_native(&params.engine).await?})))
+    Ok(Json(serde_json::json!({"message":state.open_native(project_id, &engine).await?})))
 }
 
 async fn artifact(
     State(state): State<Arc<AppState>>,
-    Path(role): Path<String>,
+    Path((project_id, role)): Path<(Uuid, String)>,
     request: Request<Body>,
 ) -> Result<Response, AppError> {
-    let path = state.artifact_path(&role).await?;
+    let path = state.artifact_path(project_id, &role).await?;
     file_response(request, path).await
+}
+
+// Track a detached write even if the requester disconnects. Desktop shutdown drains this permit.
+async fn complete_write<T: Send + 'static>(
+    writes: Arc<Semaphore>, job: impl Future<Output = anyhow::Result<T>> + Send + 'static,
+) -> Result<T, AppError> {
+    let permit = writes.try_acquire_owned().map_err(|_| StateError::Busy)?;
+    Ok(tokio::spawn(async move {
+        let _permit = permit;
+        job.await
+    }).await??)
 }
 
 #[derive(Deserialize)]
@@ -130,19 +317,21 @@ struct UploadQuery {
 
 async fn upload_audio(
     State(state): State<Arc<AppState>>,
+    Extension(writes): Extension<Arc<Semaphore>>,
     Query(query): Query<UploadQuery>,
     body: axum::body::Bytes,
 ) -> Result<impl IntoResponse, AppError> {
     let tags = query.tags.split(',').map(str::to_owned).collect();
-    let item = state.upload_audio(query.kind, query.name, tags, query.extension, &body).await?;
+    let item = complete_write(writes, async move { state.upload_audio(query.kind, query.name, tags, query.extension, &body).await }).await?;
     Ok(Json(item))
 }
 
 async fn delete_audio(
     State(state): State<Arc<AppState>>,
+    Extension(writes): Extension<Arc<Semaphore>>,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
-    state.delete_audio(id).await?;
+    complete_write(writes, async move { state.delete_audio(id).await }).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -153,6 +342,45 @@ async fn audio(
 ) -> Result<Response, AppError> {
     let path = state.audio_path(id).await?;
     file_response(request, path).await
+}
+
+async fn list_prompts(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(state.store.prompts().await?)))
+}
+
+async fn create_prompt(
+    State(state): State<Arc<AppState>>,
+    Extension(writes): Extension<Arc<Semaphore>>,
+    Json(draft): Json<prompts::Draft>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(Json(complete_write(writes, async move { prompts::save(&state.store, None, draft).await }).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptUpdate { expected_revision: u64, draft: prompts::Draft }
+
+async fn update_prompt(
+    State(state): State<Arc<AppState>>,
+    Extension(writes): Extension<Arc<Semaphore>>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<PromptUpdate>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(Json(complete_write(writes, async move { prompts::save(&state.store, Some((id, request.expected_revision)), request.draft).await }).await?))
+}
+
+async fn delete_prompt(
+    State(state): State<Arc<AppState>>,
+    Extension(writes): Extension<Arc<Semaphore>>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<RevisionPrecondition>,
+) -> Result<impl IntoResponse, AppError> {
+    complete_write(writes, async move { prompts::delete(&state.store, id, request.expected_revision).await }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn check_cutecube(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.check_cutecube().await)
 }
 
 #[derive(Deserialize)]
@@ -176,25 +404,83 @@ async fn file_response(request: Request<Body>, path: std::path::PathBuf) -> Resu
 struct AppError {
     status: StatusCode,
     message: String,
+    code: Option<&'static str>,
+    current_revision: Option<u64>,
 }
 
 impl<E: Into<anyhow::Error>> From<E> for AppError {
     fn from(error: E) -> Self {
         let error = error.into();
         let message = error.to_string();
+        if let Some(state) = error.downcast_ref::<StateError>() {
+            let status = if matches!(state, StateError::ProjectNotFound(_)) { StatusCode::NOT_FOUND } else { StatusCode::CONFLICT };
+            let current_revision = match state {
+                StateError::RevisionConflict { current, .. } => Some(*current),
+                _ => None,
+            };
+            return Self { status, message, code: Some(state.code()), current_revision };
+        }
+        if let Some(prompt) = error.downcast_ref::<PromptError>() {
+            let (status, code, current_revision) = match prompt {
+                PromptError::Missing => (StatusCode::NOT_FOUND, "prompt_missing", None),
+                PromptError::Conflict { current } => (StatusCode::CONFLICT, "prompt_conflict", Some(*current)),
+                PromptError::Invalid => (StatusCode::BAD_REQUEST, "prompt_invalid", None),
+                PromptError::Full => (StatusCode::CONFLICT, "prompt_full", None),
+            };
+            return Self { status, message, code: Some(code), current_revision };
+        }
+        if error.is::<crate::motion::PlanChanged>() {
+            return Self { status: StatusCode::CONFLICT, message, code: Some("motion_plan_changed"), current_revision: None };
+        }
+        if let Some(live) = error.downcast_ref::<LiveError>() {
+            let status = match live {
+                LiveError::Unavailable | LiveError::Startup | LiveError::FrameUnavailable | LiveError::NoReceipt => StatusCode::SERVICE_UNAVAILABLE,
+                LiveError::SeekOutside => StatusCode::BAD_REQUEST,
+                _ => StatusCode::CONFLICT,
+            };
+            return Self { status, message, code: Some(live.code()), current_revision: None };
+        }
         let status = if message.contains("not found") || message.contains("no current project") {
             StatusCode::NOT_FOUND
-        } else if message.contains("unknown") || message.contains("not configured") || message.contains("cannot") || message.contains("outside") {
+        } else if message.contains("unknown") || message.contains("not configured") || message.contains("cannot")
+            || message.contains("outside") || message.starts_with("invalid marker") || message.starts_with("invalid title") {
             StatusCode::BAD_REQUEST
         } else {
             StatusCode::INTERNAL_SERVER_ERROR
         };
-        Self { status, message }
+        Self { status, message, code: None, current_revision: None }
     }
 }
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        (self.status, Json(serde_json::json!({"error":self.message}))).into_response()
+        let mut body = serde_json::json!({"error":self.message});
+        if let Some(code) = self.code { body["code"] = code.into(); }
+        if let Some(revision) = self.current_revision { body["current_revision"] = revision.into(); }
+        (self.status, Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn accepted_write_keeps_its_permit_after_the_request_disconnects() {
+        let writes = Arc::new(Semaphore::new(1));
+        let (start, started) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        let request = tokio::spawn(complete_write(writes.clone(), async move {
+            let _ = start.send(());
+            released.await?;
+            Ok(())
+        }));
+        started.await.unwrap();
+        request.abort();
+        assert!(matches!(request.await, Err(error) if error.is_cancelled()));
+        assert_eq!(writes.available_permits(), 0);
+        release.send(()).unwrap();
+        let _finished = writes.acquire().await.unwrap();
     }
 }

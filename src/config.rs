@@ -7,6 +7,7 @@ pub struct Config {
     pub root: PathBuf,
     pub data_dir: PathBuf,
     pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
     pub filmcraft_cli: Option<PathBuf>,
     pub filmcraft_desktop: Option<PathBuf>,
     pub effectcraft_cli: Option<PathBuf>,
@@ -54,13 +55,47 @@ pub struct AdapterHealth {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CuteCubeStatus {
+    NotConfigured,
+    Unchecked,
+    Reachable,
+    Unreachable,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CuteCubeHealth {
+    pub status: CuteCubeStatus,
+    pub configured: bool,
+    pub available: bool,
+    pub detail: &'static str,
+}
+
+impl From<CuteCubeStatus> for CuteCubeHealth {
+    fn from(status: CuteCubeStatus) -> Self {
+        Self {
+            status,
+            configured: !matches!(status, CuteCubeStatus::NotConfigured),
+            available: matches!(status, CuteCubeStatus::Reachable),
+            detail: match status {
+                CuteCubeStatus::NotConfigured => "Configure CUTECUBE_MCP_URL and a CuteCube token reference",
+                CuteCubeStatus::Unchecked => "CuteCube MCP is configured but has not been checked",
+                CuteCubeStatus::Reachable => "CuteCube MCP responded to an authenticated ping",
+                CuteCubeStatus::Unreachable => "Could not verify CuteCube MCP; check the service and token configuration",
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Health {
     pub core: String,
     pub ffmpeg: AdapterHealth,
+    pub ffprobe: AdapterHealth,
     pub filmcraft: AdapterHealth,
     pub effectcraft: AdapterHealth,
-    pub cutecube: AdapterHealth,
+    pub cutecube: CuteCubeHealth,
 }
 
 impl Config {
@@ -70,6 +105,7 @@ impl Config {
         let data_dir = env::var_os("CUTBOT_DATA_DIR").map(PathBuf::from)
             .unwrap_or_else(|| root.join("data"));
         let ffmpeg = executable("FFMPEG", &["ffmpeg"], &[]).unwrap_or_else(|| PathBuf::from("ffmpeg"));
+        let ffprobe = executable("FFPROBE", &["ffprobe"], &[]).unwrap_or_else(|| PathBuf::from("ffprobe"));
         let filmcraft_cli = executable("FILMCRAFT_CLI", &["filmcraft-cli", "filmcraft.cli"], &[]);
         let filmcraft_desktop = executable("FILMCRAFT_DESKTOP", &["filmcraft"], &[]);
         let effectcraft_cli = executable(
@@ -83,21 +119,17 @@ impl Config {
             &[root.join(".runtime/effectcraft/bin/effectcraft")],
         );
         let cutecube = CuteCubeConfig::from_env(&root);
-        Ok(Self { root, data_dir, ffmpeg, filmcraft_cli, filmcraft_desktop, effectcraft_cli, effectcraft_desktop, cutecube })
+        Ok(Self { root, data_dir, ffmpeg, ffprobe, filmcraft_cli, filmcraft_desktop, effectcraft_cli, effectcraft_desktop, cutecube })
     }
 
     pub fn health(&self) -> Health {
         Health {
             core: format!("Rust {} · exact ticks · native projects", env!("CARGO_PKG_VERSION")),
             ffmpeg: adapter_health(&Some(self.ffmpeg.clone()), "FFmpeg generates original demo media"),
+            ffprobe: adapter_health(&Some(self.ffprobe.clone()), "FFprobe verifies exported media"),
             filmcraft: adapter_health(&self.filmcraft_cli, "timeline · .fcproj · CLI/MCP"),
             effectcraft: adapter_health(&self.effectcraft_cli, "motion graphics · .ecproj · CLI/MCP"),
-            cutecube: AdapterHealth {
-                available: self.cutecube.is_some(),
-                path: None,
-                detail: self.cutecube.as_ref().map(|config| config.url.clone())
-                    .unwrap_or_else(|| "set CUTECUBE_MCP_URL and CUTECUBE_MCP_TOKEN(_FILE)".into()),
-            },
+            cutecube: if self.cutecube.is_some() { CuteCubeStatus::Unchecked } else { CuteCubeStatus::NotConfigured }.into(),
         }
     }
 

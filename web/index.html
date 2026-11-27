@@ -2,103 +2,295 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>CutBot · AI + Human Editing Harness</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>CutBot · 剪辑工作台</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand"><span class="brand-mark">C</span><div><strong>CUTBOT</strong><span>EDITING HARNESS · RUST CORE</span></div></div>
-    <div id="health" class="health" aria-label="引擎状态"></div>
-  </header>
+  <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-cutbot" viewBox="0 0 64 64"><path d="M8 15h24l-5 8H16v18h11l5 8H8zM40 15h16v34H40l-5-8h13V23H35z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-library" viewBox="0 0 24 24"><path d="M4 5h3v14H4zM10 5h3v14h-3zM16 6l3-1 3 13-3 1z"/></symbol>
+    <symbol id="i-preferences" viewBox="0 0 24 24"><path d="M4 6h10m4 0h2M4 12h3m4 0h9M4 18h8m4 0h4M14 3v6M7 9v6m5 0v6"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4m-4 6h4m10-6h4m-4 6h4"/></symbol>
+    <symbol id="i-motion" viewBox="0 0 24 24"><path d="M12 3l9 9-9 9-9-9 9-9Zm0 5v8m-4-4h8"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m9 5 11 7-11 7z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14m6-14v14" stroke-width="3"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9H3Zm13 0a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/></symbol>
+    <symbol id="i-muted" viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9H3Zm13 1 4 4m0-4-4 4"/></symbol>
+    <symbol id="i-fullscreen" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
+    <symbol id="i-marker" viewBox="0 0 24 24"><path d="M6 21V4m0 1h12l-2 4 2 4H6"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 8a8 8 0 0 0-13-2L4 9m0-5v5h5m-5 7a8 8 0 0 0 13 2l3-3m0 5v-5h-5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></symbol>
+    <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V6l10-3v12M9 6l10-3m-10 7 10-3"/><ellipse cx="6" cy="18" rx="3" ry="2"/><ellipse cx="16" cy="15" rx="3" ry="2"/></symbol>
+    <symbol id="i-sound" viewBox="0 0 24 24"><path d="m13 3-8 11h6l-1 7 9-11h-6z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V4h14v3m-7-3v16m-4 0h8"/></symbol>
+  </svg>
 
-  <main>
-    <section class="hero">
-      <div>
-        <p class="eyebrow">NATIVE PROJECTS, SHARED INTENT</p>
-        <h1>AI 与人，编辑同一份工程。</h1>
-        <p class="hero-copy">CutBot 管理 Brief、风格、素材与操作记录；FilmCraft 负责时间线，EffectCraft 负责动效，CuteCube 提供可参数化动画。</p>
+  <div class="shell">
+    <header class="toolbar">
+      <div class="headerbar">
+        <div class="header-start">
+          <a class="brand" href="#studio" aria-label="CutBot 工作台"><svg class="icon" aria-hidden="true"><use href="#i-cutbot"/></svg><strong>CutBot</strong></a>
+          <button type="button" class="button secondary new-project" data-compose disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建样片</button>
+        </div>
+        <nav class="navigation" aria-label="页面">
+          <a data-page="studio" href="#studio" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg>工作台</a>
+          <a data-page="library" href="#library"><svg class="icon" aria-hidden="true"><use href="#i-library"/></svg>素材库</a>
+          <a data-page="prompts" href="#prompts"><svg class="icon" aria-hidden="true"><use href="#i-text"/></svg>提示词</a>
+        </nav>
+        <div class="header-end">
+          <span id="connectionStatus" class="connection" role="status"><span id="connectionDot" class="dot" aria-hidden="true"></span><span id="connectionLabel">正在连接</span></span>
+          <a data-page="settings" class="tool preferences-link" href="#settings" aria-label="偏好设置" title="偏好设置"><svg class="icon" aria-hidden="true"><use href="#i-preferences"/></svg></a>
+        </div>
       </div>
-      <div class="flow" aria-label="系统数据流">
-        <span>BRIEF</span><i>→</i><span>HARNESS</span><i>→</i><span>.ECPROJ</span><i>→</i><span>.FCPROJ</span>
-      </div>
-    </section>
+    </header>
 
-    <div class="workspace">
-      <section class="panel composer-panel">
-        <div class="panel-heading"><div><p class="step">01 / COMPOSE</p><h2>生成共享工程 Demo</h2></div><span class="badge">规则编译器 · 不调用模型</span></div>
-        <div class="form-grid">
-          <label>项目名称<input id="projectName" value="CutBot 双人剪辑 Demo" maxlength="120"></label>
-          <label>片头文字<input id="projectTitle" value="CUTBOT" maxlength="160"></label>
+    <main class="content">
+      <section id="studioPage" aria-label="工作台">
+        <aside class="project-bin" aria-labelledby="projectBinTitle">
+          <header class="surface-header"><h2 id="projectBinTitle">工程</h2><span id="projectCount" class="technical">0</span></header>
+          <div class="project-list" id="projectList"></div>
+        </aside>
+        <div class="studio-main">
+          <header class="project-bar">
+            <h1 id="activeTitle">工作台</h1>
+            <p id="projectDetails">正在读取本机工程…</p>
+            <span class="technical" id="projectRevision" hidden></span>
+            <label class="mobile-project" id="projectPicker" hidden>切换工程<select id="reviewProjectSelect" data-lock></select></label>
+          </header>
+          <p id="studioStatus" class="notice" role="status" hidden></p>
+          <div class="empty-workspace" id="emptyProject" hidden>
+            <h2>没有可预览的工程</h2>
+            <p id="emptyProjectHint">用标题栏的「新建样片」开始。</p>
+          </div>
+
+          <div class="workspace" id="projectView" hidden>
+            <section class="viewer" aria-label="预览监视器">
+              <header class="surface-header monitor-header">
+                <h2 id="exportLabel">导出 MP4</h2>
+                <div id="monitorSources" class="monitor-sources line-tabs" role="group" aria-label="监视器来源" hidden>
+                  <button id="exportSource" type="button" aria-pressed="true">导出 MP4</button>
+                  <button id="liveSource" type="button" aria-pressed="false" data-lock title="让 FilmCraft 打开预览副本，镜像它的 Program 面板">FilmCraft 会话</button>
+                </div>
+                <div class="monitor-info"><span id="mediaRevision" class="technical">上次导出</span><span id="mediaFacts" class="quiet-label"></span></div>
+              </header>
+              <div class="monitor">
+                <video id="previewVideo" playsinline preload="metadata" aria-label="预览导出成片"></video>
+                <canvas id="programFrame" role="img" aria-label="FilmCraft 原生 Program 面板取帧" hidden></canvas>
+              </div>
+              <div class="transport" role="group" aria-label="播放控制">
+                <button type="button" class="tool play-button" id="playVideo" aria-label="播放" title="播放" disabled><svg class="icon"><use href="#i-play"/></svg></button>
+                <span class="transport-clock"><span class="timecode" id="currentTime">00:00.000</span><span aria-hidden="true">/</span><span class="timecode dim" id="endTime">00:00.000</span></span>
+                <input id="seekVideo" class="seek" type="range" min="0" max="1" step="0.001" value="0" aria-label="进度" disabled>
+                <button type="button" class="tool" id="muteVideo" aria-label="静音" title="静音"><svg class="icon"><use href="#i-volume"/></svg></button>
+                <button type="button" class="tool" id="fullVideo" aria-label="全屏" title="全屏"><svg class="icon"><use href="#i-fullscreen"/></svg></button>
+                <a id="downloadVideo" class="tool" download="final.mp4" aria-label="保存 MP4" title="保存 MP4"><svg class="icon"><use href="#i-download"/></svg></a>
+              </div>
+              <p id="liveHint" class="monitor-note" hidden></p>
+              <p id="monitorNotice" class="notice" role="status" hidden></p>
+            </section>
+
+            <div id="deskDivider" class="desk-divider" role="separator" tabindex="0" aria-label="调整下方面板高度" aria-orientation="horizontal" aria-controls="nativeDesk" title="拖动或按上下键调整，双击或按回车复位"></div>
+            <section id="nativeDesk" class="native-desk" aria-label="原生工程视图">
+              <header class="desk-toolbar">
+                <div class="view-tabs line-tabs" role="group" aria-label="选择原生视图">
+                  <button type="button" data-native="filmcraft" aria-pressed="true" aria-controls="filmDesk">时间线 <span>FilmCraft</span></button>
+                  <button type="button" data-native="effectcraft" aria-pressed="false" aria-controls="effectDesk">合成 <span>EffectCraft</span></button>
+                </div>
+                <div class="desk-actions">
+                  <button type="button" id="showMarker" class="button compact text-button" data-lock aria-controls="markerDialog" aria-haspopup="dialog"><svg class="icon"><use href="#i-marker"/></svg>添加标记</button>
+                  <button id="reloadNative" type="button" class="tool" data-lock title="重新读取原生工程" aria-label="重新读取原生工程"><svg class="icon"><use href="#i-refresh"/></svg></button>
+                </div>
+              </header>
+              <p id="nativeStatus" class="notice" role="status" hidden></p>
+              <div id="filmDesk" class="desk-view">
+                <p class="desk-meta" id="timelineMeta">已保存的时间线</p>
+                <div id="timeline" class="timeline-scroll" role="group" aria-label="FilmCraft 原生轨道与标记"></div>
+                <p id="timelineSelection" class="selection-note" role="status">点选片段或标记以定位。</p>
+              </div>
+              <div id="effectDesk" class="desk-view" hidden>
+                <p class="desk-meta" id="effectMeta">已保存的合成</p>
+                <div class="composition">
+                  <figure><div class="alpha-monitor"><img id="effectPreview" alt="EffectCraft 透明动效预览"></div><figcaption>CutBot Title · 最近一次渲染的片头帧</figcaption></figure>
+                  <div class="layer-panel">
+                    <h3>图层</h3>
+                    <div id="layerList" class="layer-list"></div>
+                    <form id="editTitleForm" class="title-form" hidden>
+                      <label>片头文字<input id="editTitleText" maxlength="160" required></label>
+                      <div class="form-actions"><button type="button" id="cancelTitle" class="button compact text-button" data-lock>取消</button><button type="submit" id="applyTitle" class="button compact primary" data-lock>应用并重渲</button></div>
+                    </form>
+                    <button id="showTitle" type="button" class="button compact secondary" data-lock hidden>修改片头文字</button>
+                    <p id="titleHint" class="hint" hidden>此合成没有可直接编辑的静态 Title 图层。其他修改请用 EffectCraft 打开。</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <aside class="inspector" aria-label="协作与原生文件">
+              <section class="activity-panel">
+                <header class="surface-header"><h2>协作记录</h2><button id="followChanges" type="button" class="button compact follow" role="switch" aria-checked="true" title="只读取当前工程已提交的改动，不调用模型">自动刷新<span class="switch-track" aria-hidden="true"></span></button></header>
+                <div class="activity-filters line-tabs" role="group" aria-label="筛选操作来源"><button type="button" data-actor="all" aria-pressed="true">全部</button><button type="button" data-actor="ai" aria-pressed="false">Agent</button><button type="button" data-actor="human" aria-pressed="false">人工</button></div>
+                <p id="activityHint" class="hint" role="status" hidden></p>
+                <div id="operations" class="operations"></div>
+              </section>
+              <section class="native-files">
+                <header class="surface-header"><h2>原生工程</h2></header>
+                <div id="nativeProjects" class="native-projects"></div>
+                <details class="project-notes" id="projectNotes" hidden><summary>工程备注</summary><p id="projectBriefText"></p></details>
+              </section>
+            </aside>
+          </div>
         </div>
-        <label>剪辑 Brief<textarea id="projectBrief" rows="3">生成一条六秒样片：底片、可编辑动效标题、配乐与音效。所有素材均为本机合成。</textarea></label>
-        <div class="field-label">选择风格模板</div>
-        <div id="presetList" class="preset-list"></div>
-        <div class="form-grid">
-          <label>配乐库<select id="musicSelect"></select></label>
-          <label>音效库<select id="sfxSelect"></select></label>
-        </div>
-        <div class="cutecube-row">
-          <label class="check"><input id="useCutecube" type="checkbox"> 调用 CuteCube 透明动效</label>
-          <label class="template-id">模板编号<input id="cutecubeTemplate" type="number" value="34" min="1"></label>
-          <button id="searchAnimations" class="button button-ghost" type="button">搜索模板</button>
-        </div>
-        <div id="animationResults" class="animation-results" hidden></div>
-        <button id="generate" class="button button-primary button-large" type="button">生成 .fcproj + .ecproj + 成片</button>
-        <div id="status" class="status" role="status" aria-live="polite">引擎检查中…</div>
       </section>
 
-      <section class="panel preview-panel">
-        <div class="panel-heading"><div><p class="step">02 / REVIEW</p><h2>预览与原生工程</h2></div><span id="projectRevision" class="badge">NO PROJECT</span></div>
-        <div id="emptyProject" class="empty-state"><div class="empty-icon">▶</div><p>生成后，在这里检查成片，并分别用 FilmCraft 与 EffectCraft 继续编辑。</p></div>
-        <div id="projectView" hidden>
-          <video id="previewVideo" controls playsinline preload="metadata"></video>
-          <div id="nativeProjects" class="native-projects"></div>
-          <details class="marker-box">
-            <summary>向 FilmCraft 写入审阅标记</summary>
-            <p>这是交替编辑 Demo：写入前请先保存并关闭桌面中的该工程，避免两个会话互相覆盖。</p>
-            <div class="marker-form"><input id="markerName" value="人工审阅点" aria-label="标记名称"><input id="markerSeconds" type="number" value="2" min="0" step="0.1" aria-label="标记秒数"><button id="addMarker" class="button button-ghost">写入标记</button></div>
-            <input id="markerComment" value="在 CutBot 中添加，重新打开 FilmCraft 工程即可看到。" aria-label="标记说明">
-          </details>
-        </div>
-        <div id="operations" class="operations"></div>
-      </section>
-    </div>
+        <section id="libraryPage" aria-label="素材库" hidden>
+          <header class="page-heading">
+            <h1>素材库</h1>
+            <button type="button" id="openImport" class="button secondary" data-lock disabled><svg class="icon"><use href="#i-upload"/></svg>导入音频</button>
+          </header>
+          <p id="libraryStatus" class="notice" role="status" hidden></p>
+          <div class="library-tools">
+            <label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="librarySearch" type="search" placeholder="搜索名称或标签" aria-label="搜索名称或标签"></label>
+            <select id="libraryKind" aria-label="素材类型"><option value="all">所有类型</option><option value="music">配乐</option><option value="sfx">音效</option></select>
+            <span id="libraryCount" class="muted">0 项</span>
+          </div>
+          <section id="libraryList" class="boxed-list library-list" aria-label="本机音频"></section>
+        </section>
 
-    <section class="panel library-panel">
-      <div class="panel-heading"><div><p class="step">03 / YOUR LIBRARY</p><h2>用户音效与配乐库</h2></div><span class="badge">本机保存 · 标签检索 · 可试听</span></div>
-      <div class="library-tools">
-        <input id="librarySearch" placeholder="搜索名称或标签，例如 whoosh" aria-label="搜索音频库">
-        <select id="libraryKind" aria-label="筛选音频类型"><option value="all">全部</option><option value="music">配乐</option><option value="sfx">音效</option></select>
-        <label class="button button-upload">导入音频<input id="audioFile" type="file" accept="audio/*,.wav,.mp3,.ogg,.flac,.aac,.m4a" hidden></label>
-        <select id="uploadKind" aria-label="导入类型"><option value="music">作为配乐</option><option value="sfx">作为音效</option></select>
-        <input id="uploadTags" placeholder="标签，用逗号分隔" aria-label="导入标签">
+        <section id="promptsPage" aria-label="提示词库" hidden>
+          <header class="page-heading">
+            <h1>提示词库</h1>
+            <button type="button" id="newPrompt" class="button secondary" data-lock><svg class="icon"><use href="#i-plus"/></svg>新建提示词</button>
+          </header>
+          <p id="promptStatus" class="notice" role="status" hidden></p>
+          <div class="prompt-workbench">
+            <aside class="surface prompt-index" aria-label="已保存提示词">
+              <header class="surface-header"><h2>已保存 <span id="promptCount" class="quiet-label"></span></h2><button type="button" id="reloadPrompts" class="tool" title="重新读取提示词" aria-label="重新读取提示词" data-lock><svg class="icon"><use href="#i-refresh"/></svg></button></header>
+              <label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="promptSearch" type="search" placeholder="搜索提示词或用途" aria-label="搜索提示词或用途"></label>
+              <div id="promptList" class="prompt-list"></div>
+            </aside>
+            <section class="surface prompt-editor" aria-label="编辑提示词">
+              <header class="surface-header"><h2 id="promptEditorTitle">新建提示词</h2><span id="promptVersion" class="technical">未保存</span></header>
+              <form id="promptForm" class="stack">
+                <div class="field-row"><label>标题<input id="promptTitle" maxlength="64" placeholder="例如：发布前字幕校对" required data-lock></label><label>用途<select id="promptPurpose" data-lock><option value="general">通用</option><option value="planning">剪辑方案</option><option value="subtitles">字幕校对</option></select></label></div>
+                <label>正文<textarea id="promptBody" rows="10" maxlength="12288" placeholder="写下要复用的指令或术语；不要填入任何 API 密钥。" required data-lock></textarea></label>
+                <div class="form-actions prompt-actions">
+                  <button type="button" id="deletePrompt" class="button text-button" data-lock hidden><svg class="icon"><use href="#i-trash"/></svg>删除</button>
+                  <button type="button" id="usePrompt" class="button secondary" title="只填到测试表单，不发请求" data-lock>填入模型测试</button>
+                  <button type="submit" id="savePrompt" class="button primary" data-lock>保存</button>
+                </div>
+              </form>
+            </section>
+          </div>
+        </section>
+
+        <section id="settingsPage" aria-label="偏好设置" hidden>
+          <header class="page-heading">
+            <h1>偏好设置</h1>
+            <button type="button" id="refreshSettings" class="button secondary"><svg class="icon"><use href="#i-refresh"/></svg>刷新状态</button>
+          </header>
+          <p id="settingsStatus" class="notice" role="status" hidden></p>
+          <section class="settings-section" aria-labelledby="enginesHeading">
+            <h2 id="enginesHeading">引擎与工具</h2>
+            <div id="health" class="boxed-list" aria-live="polite"></div>
+          </section>
+          <section class="settings-section" aria-labelledby="providersHeading">
+            <h2 id="providersHeading">模型</h2>
+            <div class="boxed-list">
+              <details class="settings-details">
+                <summary class="settings-row"><span>Provider 配置与能力</span><span id="providerSummary" class="quiet-label">尚未读取</span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+                <div id="providerList" class="provider-list"></div>
+              </details>
+              <details class="settings-details model-console" id="modelConsole">
+                <summary class="settings-row"><span>测试模型连接</span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+                <div class="settings-body">
+                  <p class="hint">密钥在本机配置中引用。单次测试可能产生费用，不会修改剪辑工程。</p>
+                  <form id="modelForm" class="stack">
+                    <div class="field-row"><label>Provider<select id="modelProvider"></select></label><label>模型 ID<input id="modelName" placeholder="使用默认模型，或输入模型 ID"></label></div>
+                    <label>提示词<textarea id="modelPrompt" rows="2" required>请用一句话介绍你自己。</textarea></label>
+                    <div class="form-actions"><button type="submit" id="generateModel" class="button primary" disabled>调用一次模型</button></div>
+                  </form>
+                  <pre id="modelResponse" class="model-output" aria-live="polite" hidden></pre>
+                </div>
+              </details>
+            </div>
+          </section>
+        </section>
+    </main>
+  </div>
+
+  <dialog id="markerDialog" class="dialog" aria-labelledby="markerTitle">
+    <header class="dialog-header"><h2 id="markerTitle">添加标记</h2><button type="button" data-close="markerDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <form id="markerForm">
+      <div class="dialog-body stack">
+        <div class="field-row marker-fields"><label>名称<input id="markerName" maxlength="60" required autofocus data-lock></label><label>时间（秒）<input id="markerSeconds" inputmode="decimal" maxlength="24" required data-lock></label></div>
+        <label>说明<input id="markerComment" maxlength="600" placeholder="选填" data-lock></label>
+        <p class="hint">写入前请保存并关闭 FilmCraft 中的此工程。</p>
+        <p id="markerStatus" class="notice" role="status" hidden></p>
       </div>
-      <div id="libraryList" class="library-list"></div>
-    </section>
+      <footer class="dialog-footer"><button type="button" id="usePlayhead" class="button text-button" data-lock>用播放位置</button><button type="submit" id="addMarker" class="button primary" data-lock>写入工程</button></footer>
+    </form>
+  </dialog>
 
-    <section class="panel provider-panel">
-      <div class="panel-heading"><div><p class="step">04 / MODEL PROVIDERS</p><h2>模型 Provider 与任务路由</h2></div><span id="providerSummary" class="badge">配置检查中…</span></div>
-      <div id="providerList" class="provider-list"></div>
-      <details class="model-console">
-        <summary>直接 API 调用测试（可能产生费用）</summary>
-        <p>密钥仅从本机 providers.toml 引用的环境变量或 secret 文件读取；此处不会接收或显示密钥。点击生成才会请求上游。</p>
-        <div class="model-form">
-          <label>Provider<select id="modelProvider"></select></label>
-          <label>模型 ID<input id="modelName" placeholder="填写该 Provider 的模型或推理配置 ID"></label>
-        </div>
-        <label>测试 Prompt<textarea id="modelPrompt" rows="2">请用一句中文说明：你在 AI 剪辑 harness 中负责什么？</textarea></label>
-        <button id="generateModel" class="button button-ghost" type="button">显式调用模型 · 最多 1024 输出 token · 单次请求</button>
-        <pre id="modelResponse" class="model-response" aria-live="polite"></pre>
-      </details>
-    </section>
+  <dialog id="composeDialog" class="dialog compose-dialog" aria-labelledby="composeTitle">
+    <header class="dialog-header"><div><h2 id="composeTitle">新建样片</h2><p>使用测试底片生成原生工程和 MP4，不调用模型。</p></div><button type="button" data-close="composeDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <form id="composeForm">
+      <div class="dialog-body stack">
+        <div class="field-row"><label>工程名称<input id="projectName" value="CutBot 剪辑样片" maxlength="120" required></label><label>片头文字<input id="projectTitle" value="CUTBOT" maxlength="160"></label></div>
+        <section aria-labelledby="presetLabel"><h3 id="presetLabel">风格预设</h3><div id="presetList" class="presets"></div></section>
+        <div class="field-row"><label>配乐<select id="musicSelect"></select></label><label>音效<select id="sfxSelect"></select></label></div>
+        <details class="advanced motion-guide">
+          <summary><span>亮点动效</span><span id="motionBadge" class="quiet-label">不添加 · 预留 3–6 秒</span></summary>
+          <div class="stack advanced-fields">
+            <p class="hint">查询不渲染。没有合适的免费模板时，可用 EffectCraft 自制。</p>
+            <div class="motion-picker">
+              <label>画面用途<select id="motionScene" data-lock><option value="">不添加亮点</option><option value="resources">依次展示三件资源</option><option value="recipe">讲解九宫格配方</option><option value="custom">自定义文字提示</option></select></label>
+              <button id="planMotion" type="button" class="button secondary compact" data-lock><svg class="icon"><use href="#i-search"/></svg>查看方案</button>
+            </div>
+            <section id="motionPlan" class="motion-plan" aria-label="亮点动效方案" hidden>
+              <p id="motionReason" class="hint" role="status"></p>
+              <div class="motion-choice">
+                <button id="chooseCubeMotion" type="button" class="motion-option" aria-pressed="false" data-lock hidden><strong id="cubeMotionName"></strong><span id="cubeMotionAssets"></span></button>
+                <button id="chooseEffectMotion" type="button" class="motion-option" aria-pressed="false" data-lock><strong>EffectCraft · 自制提示</strong><span>原生文字和淡入淡出，可在合成中继续调整</span></button>
+              </div>
+              <label id="motionCopyField" hidden>亮点文字<input id="motionText" maxlength="28" placeholder="例如：准备金锭、钻石和铁锭"></label>
+            </section>
+          </div>
+        </details>
+        <details class="advanced"><summary>工程备注</summary><label class="advanced-fields">备注 <span class="hint">只保存，不参与生成</span><textarea id="projectBrief" rows="2"></textarea></label></details>
+        <p id="composeStatus" class="notice" role="status" aria-live="polite" hidden></p>
+      </div>
+      <footer class="dialog-footer"><button type="button" class="button text-button" data-close="composeDialog">取消</button><button type="submit" id="generate" class="button primary">生成样片</button></footer>
+    </form>
+  </dialog>
 
-    <section class="architecture-note">
-      <strong>为什么不是再造一个剪辑器？</strong>
-      <p>CutBot 的唯一事实来源是项目清单与操作日志；画面与时间线仍由成熟原生引擎负责。后续模型只需产生同类结构化操作，不必生成 FFmpeg 脚本或重写整个工程。</p>
-    </section>
-  </main>
+  <dialog id="importDialog" class="dialog" aria-labelledby="importTitle">
+    <header class="dialog-header"><div><h2 id="importTitle">导入音频</h2><p>文件存入本机素材库，可在新建样片时选择。</p></div><button type="button" data-close="importDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <form id="importForm">
+      <div class="dialog-body stack">
+        <label>音频文件<input id="audioFile" type="file" accept="audio/*,.wav,.mp3,.ogg,.flac,.aac,.m4a" required></label>
+        <div class="field-row"><label>类型<select id="uploadKind"><option value="music">配乐</option><option value="sfx">音效</option></select></label><label>标签<input id="uploadTags" placeholder="多个标签用逗号隔开"></label></div>
+        <p id="importStatus" class="notice" role="status" hidden></p>
+      </div>
+      <footer class="dialog-footer"><span class="hint">单个文件不超过 256 MiB</span><button type="submit" id="uploadAudio" class="button primary" data-lock>加入素材库</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="confirmDialog" class="dialog confirm-dialog" aria-labelledby="confirmTitle">
+    <header class="dialog-header"><div><h2 id="confirmTitle">确认操作</h2><p id="confirmMessage"></p></div></header>
+    <form method="dialog" class="dialog-footer"><button value="cancel" class="button secondary" autofocus>取消</button><button value="confirm" id="confirmAccept" class="button primary">确认</button></form>
+  </dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden><svg class="icon"><use href="#i-check"/></svg><span id="toastText"></span></div>
   <script src="/app.js" type="module"></script>
 </body>
 </html>

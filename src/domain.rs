@@ -143,6 +143,48 @@ pub struct ProjectManifest {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct ProjectSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ProjectTarget {
+    pub project_id: Uuid,
+    pub expected_revision: u64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StateError {
+    #[error("project {0} not found")]
+    ProjectNotFound(Uuid),
+    #[error("project {0} is not ready")]
+    ProjectNotReady(Uuid),
+    #[error("project {project_id} revision conflict: expected {expected}, current {current}")]
+    RevisionConflict { project_id: Uuid, expected: u64, current: u64 },
+    #[error("native EffectCraft title changed, or the layer is not editable here")]
+    NativeConflict,
+    #[error("CutBot data directory is busy; another operation holds the project lock")]
+    Busy,
+    #[error("audio is used by project {project_id} ({name})")]
+    AudioInUse { project_id: Uuid, name: String },
+}
+
+impl StateError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::ProjectNotFound(_) => "project_not_found",
+            Self::ProjectNotReady(_) => "project_not_ready",
+            Self::RevisionConflict { .. } => "revision_conflict",
+            Self::NativeConflict => "native_conflict",
+            Self::Busy => "data_busy",
+            Self::AudioInUse { .. } => "audio_in_use",
+        }
+    }
+}
+
 impl ProjectManifest {
     pub fn artifact(&self, role: &str) -> Option<&Artifact> {
         self.artifacts.iter().find(|artifact| artifact.role == role)
@@ -188,6 +230,8 @@ pub struct DemoRequest {
         pub use_cutecube: bool,
         #[serde(default = "default_cutecube_template")]
         pub cutecube_template_id: u32,
+        #[serde(default)]
+        pub motion: Option<crate::motion::Selection>,
 }
 
 fn default_cutecube_template() -> u32 { 34 }
@@ -203,6 +247,7 @@ impl Default for DemoRequest {
             sfx_id: None,
             use_cutecube: false,
             cutecube_template_id: default_cutecube_template(),
+            motion: None,
         }
     }
 }
@@ -219,6 +264,7 @@ pub struct Bootstrap {
     pub presets: Vec<StylePreset>,
     pub library: Vec<AudioItem>,
     pub project: Option<ProjectManifest>,
+    pub projects: Vec<ProjectSummary>,
     pub operations: Vec<Operation>,
     pub health: crate::config::Health,
 }

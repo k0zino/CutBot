@@ -68,10 +68,13 @@ def main():
             listing = mcp.send('tools/list')
             tools = listing['result']['tools']
             names = {tool['name'] for tool in tools}
-            assert len(names) == len(tools) and len(tools) == 10, names
-            assert {'get_project_context', 'inspect_filmcraft_timeline', 'inspect_effectcraft_project', 'add_timeline_marker', 'sync_effectcraft'} <= names
+            assert len(names) == len(tools) and len(tools) == 11, names
+            assert {'get_project_context', 'inspect_filmcraft_timeline', 'inspect_effectcraft_project', 'add_timeline_marker', 'sync_effectcraft', 'set_effectcraft_title'} <= names
             assert all(tool['inputSchema']['additionalProperties'] is False for tool in tools)
             assert all('readOnlyHint' in tool['annotations'] for tool in tools)
+            for tool in tools:
+                if not tool['annotations']['readOnlyHint']:
+                    assert {'project_id', 'expected_revision'} <= set(tool['inputSchema']['required'])
 
             context = mcp.call('get_project_context')
             assert context['isError'] is False
@@ -89,6 +92,12 @@ def main():
             missing = mcp.call('get_operation_log', {'limit': 5})
             assert missing['isError'] is True
             assert 'no current project' in missing['content'][0]['text']
+            no_target = mcp.call('sync_effectcraft')
+            assert no_target['isError'] and 'project_id' in no_target['content'][0]['text']
+            no_revision = mcp.call('refresh_timeline_outputs', {'project_id': '00000000-0000-0000-0000-000000000000'})
+            assert no_revision['isError'] and 'expected_revision' in no_revision['content'][0]['text']
+            not_found = mcp.call('sync_effectcraft', {'project_id': '00000000-0000-0000-0000-000000000000', 'expected_revision': 2})
+            assert not_found['isError'] and not_found['structuredContent']['code'] == 'project_not_found'
 
             bad = mcp.call('get_project_context', {'typo': 1})
             assert bad['isError'] is True
@@ -104,15 +113,17 @@ def main():
         mcp = Mcp(data)
         try:
             mcp.send('initialize', {'protocolVersion': '2025-11-25', 'capabilities': {}, 'clientInfo': {'name': 'acceptance', 'version': '1'}})
-            timeline = mcp.call('inspect_filmcraft_timeline')
+            context = mcp.call('get_project_context')['structuredContent']
+            target = {'project_id': context['project']['id']}
+            timeline = mcp.call('inspect_filmcraft_timeline', target)
             assert timeline['isError'] is False, timeline
             sequence = timeline['structuredContent']['sequence']
             assert sequence['settings']['frame_rate']['num'] >= 24
             assert sequence['durationFrames'] > 0
-            effect = mcp.call('inspect_effectcraft_project')
+            assert timeline['structuredContent']['project_id'] == target['project_id']
+            effect = mcp.call('inspect_effectcraft_project', target)
             assert effect['isError'] is False, effect
             assert effect['structuredContent']['info']['activeComp']['name']
-            context = mcp.call('get_project_context')['structuredContent']
             assert context['project']['revision'] >= 2
             assert context['operations']
         finally:
@@ -121,10 +132,10 @@ def main():
     print(json.dumps({
         'pass': True,
         'protocol_version': '2025-06-18 / 2025-11-25',
-        'tools': 10,
+        'tools': 11,
         'isolated_context': True,
         'real_native_inspection': (data / 'current-project').is_file(),
-        'write_tools_require_project': True,
+        'write_tools_require_project_and_revision': True,
         'secret_fields_exposed': False,
     }, indent=2))
 

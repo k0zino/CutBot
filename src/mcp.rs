@@ -5,12 +5,13 @@
 //! validation. It deliberately does not expose arbitrary shell commands or raw
 //! project JSON writes.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use uuid::Uuid;
 
-use crate::{app::AppState, domain::{Actor, AudioKind, MarkerRequest}};
+use crate::{app::AppState, domain::{Actor, AudioKind, MarkerRequest, ProjectTarget, StateError}};
 
 const LATEST_PROTOCOL: &str = "2025-11-25";
 const SUPPORTED_PROTOCOLS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -81,7 +82,7 @@ fn initialize(params: &Value) -> Result<Value, (i64, String)> {
         "protocolVersion": protocol,
         "capabilities": {"tools": {"listChanged": false}},
         "serverInfo": {"name": "cutbot", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": "CutBot 是剪辑控制面。先调用 get_project_context 读取当前工程与 revision；用 inspect_filmcraft_timeline / inspect_effectcraft_project 检查原生状态；写入前确认项目 revision。add_timeline_marker 和 refresh_timeline_outputs 会调用原生引擎；sync_effectcraft 会重渲透明动效，调用前必须保存并关闭对应桌面工程。模型 Provider 密钥不通过此接口暴露。"
+        "instructions": "CutBot 是剪辑控制面。先调用 get_project_context 获取工程 ID 与 revision；用同一个 project_id 检查原生状态。所有工程写入必须传 project_id 和 expected_revision；遇到冲突先重读，不要盲目重试。调用原生写入或回同步前，必须保存并关闭对应桌面工程。模型 Provider 密钥不通过此接口暴露。"
     }))
 }
 
@@ -92,10 +93,16 @@ async fn call_tool(state: &Arc<AppState>, params: &Value) -> Result<Value, (i64,
     let arguments = arguments.as_object().ok_or((-32602, "arguments must be an object".into()))?.clone();
     let result = match dispatch(state, name, arguments).await {
         Ok(result) => result,
-        Err(message) => return Ok(json!({
-            "content": [{"type": "text", "text": message}],
-            "isError": true,
-        })),
+        Err(error) => {
+            let message = error.to_string();
+            let mut result = json!({"content": [{"type": "text", "text": message}], "isError": true});
+            if let Some(state) = error.downcast_ref::<StateError>() {
+                let mut details = json!({"code":state.code()});
+                if let StateError::RevisionConflict { current, .. } = state { details["current_revision"] = (*current).into(); }
+                result["structuredContent"] = details;
+            }
+            return Ok(result);
+        }
     };
     Ok(json!({
         "content": [{"type": "text", "text": serde_json::to_string(&result).unwrap_or_else(|_| "{\"error\":\"unserializable result\"}".into())}],
@@ -104,21 +111,19 @@ async fn call_tool(state: &Arc<AppState>, params: &Value) -> Result<Value, (i64,
     }))
 }
 
-async fn dispatch(state: &Arc<AppState>, name: &str, arguments: Map<String, Value>) -> Result<Value, String> {
+async fn dispatch(state: &Arc<AppState>, name: &str, arguments: Map<String, Value>) -> anyhow::Result<Value> {
     match name {
         "get_project_context" => {
-            check_keys(&arguments, &[])?;
-            state.context().await.map_err(stringify)
+            check_keys(&arguments, &["project_id"])?;
+            state.context(project_id(&arguments)?).await
         }
         "list_audio_library" => {
             check_keys(&arguments, &["kind", "query", "limit"])?;
             let kind = arguments.get("kind").and_then(Value::as_str).unwrap_or("all");
-            if !matches!(kind, "all" | "music" | "sfx") {
-                return Err("invalid arguments: kind must be all, music or sfx".into());
-            }
+            anyhow::ensure!(matches!(kind, "all" | "music" | "sfx"), "invalid arguments: kind must be all, music or sfx");
             let query = arguments.get("query").and_then(Value::as_str).unwrap_or("").to_lowercase();
             let limit = integer(&arguments, "limit", 20, 1, 100)? as usize;
-            let library = state.audio_library().await.map_err(stringify)?;
+            let library = state.audio_library().await?;
             let items = library.into_iter()
                 .filter(|item| kind == "all" || (kind == "music" && item.kind == AudioKind::Music) || (kind == "sfx" && item.kind == AudioKind::Sfx))
                 .filter(|item| query.is_empty() || format!("{} {}", item.name, item.tags.join(" ")).to_lowercase().contains(&query))
@@ -130,28 +135,27 @@ async fn dispatch(state: &Arc<AppState>, name: &str, arguments: Map<String, Valu
             Ok(json!({"items": items}))
         }
         "inspect_filmcraft_timeline" => {
-            check_keys(&arguments, &[])?;
-            state.inspect_filmcraft().await.map_err(stringify)
+            check_keys(&arguments, &["project_id"])?;
+            state.inspect_filmcraft(project_id(&arguments)?).await
         }
         "inspect_effectcraft_project" => {
-            check_keys(&arguments, &[])?;
-            state.inspect_effectcraft().await.map_err(stringify)
+            check_keys(&arguments, &["project_id"])?;
+            state.inspect_effectcraft(project_id(&arguments)?).await
         }
         "add_timeline_marker" => {
-            check_keys(&arguments, &["name", "comment", "ticks"])?;
+            check_keys(&arguments, &["project_id", "expected_revision", "name", "comment", "ticks"])?;
+            let target = write_target(&arguments)?;
             let name = required_string(&arguments, "name", 1, 200)?;
             let comment = optional_string(&arguments, "comment", 2_000)?.unwrap_or_default();
             let ticks = arguments.get("ticks").and_then(Value::as_i64)
-                .ok_or("invalid arguments: ticks must be an integer")?;
-            if !(0..=254_016_000_000_000_000).contains(&ticks) {
-                return Err("invalid arguments: ticks is outside the representable range".into());
-            }
-            let manifest = state.add_marker_as(Actor::Ai, MarkerRequest { name, comment, ticks }).await.map_err(stringify)?;
+                .ok_or_else(|| anyhow::anyhow!("invalid arguments: ticks must be an integer"))?;
+            anyhow::ensure!(ticks >= 0, "invalid arguments: ticks must be nonnegative");
+            let manifest = state.add_marker_as(target, Actor::Ai, MarkerRequest { name, comment, ticks }).await?;
             Ok(json!({"project_id": manifest.id, "revision": manifest.revision, "status": manifest.status}))
         }
         "refresh_timeline_outputs" => {
-            check_keys(&arguments, &[])?;
-            let manifest = state.refresh_timeline_outputs_as(Actor::Ai).await.map_err(stringify)?;
+            check_keys(&arguments, &["project_id", "expected_revision"])?;
+            let manifest = state.refresh_timeline_outputs_as(write_target(&arguments)?, Actor::Ai).await?;
             Ok(json!({
                 "project_id": manifest.id, "revision": manifest.revision,
                 "preview": manifest.artifact("preview_image").map(|artifact| &artifact.path),
@@ -159,79 +163,101 @@ async fn dispatch(state: &Arc<AppState>, name: &str, arguments: Map<String, Valu
             }))
         }
         "sync_effectcraft" => {
-            check_keys(&arguments, &[])?;
-            let manifest = state.sync_effectcraft_as(Actor::Ai).await.map_err(stringify)?;
+            check_keys(&arguments, &["project_id", "expected_revision"])?;
+            let manifest = state.sync_effectcraft_as(write_target(&arguments)?, Actor::Ai).await?;
             Ok(json!({
                 "project_id": manifest.id, "revision": manifest.revision,
                 "native": manifest.native, "video": manifest.artifact("preview_video").map(|artifact| &artifact.path),
             }))
         }
+        "set_effectcraft_title" => {
+            check_keys(&arguments, &["project_id", "expected_revision", "expected_title", "title"])?;
+            let before = required_string(&arguments, "expected_title", 0, 8_000)?;
+            let after = required_string(&arguments, "title", 1, 160)?;
+            let manifest = state.set_effectcraft_title_as(write_target(&arguments)?, Actor::Ai, &before, &after).await?;
+            Ok(json!({"project_id": manifest.id, "revision": manifest.revision, "before": before, "after": after}))
+        }
         "search_cutecube_animations" => {
             check_keys(&arguments, &["query"])?;
             let query = required_string(&arguments, "query", 1, 120)?;
-            state.cutecube_animations(&query).await.map_err(stringify)
+            state.cutecube_animations(&query).await
         }
         "list_model_providers" => {
             check_keys(&arguments, &[])?;
-            Ok(serde_json::to_value(state.provider_statuses()).map_err(|error| error.to_string())?)
+            Ok(serde_json::to_value(state.provider_statuses())?)
         }
         "get_operation_log" => {
-            check_keys(&arguments, &["limit"])?;
+            check_keys(&arguments, &["project_id", "limit"])?;
             let limit = integer(&arguments, "limit", 20, 1, 100)? as usize;
-            let project = state.store.current_project().await.map_err(stringify)?
-                .ok_or("no current project")?;
-            let operations = state.store.operations(project.id).await.map_err(stringify)?;
+            let project = state.store.project_or_current(project_id(&arguments)?).await?
+                .ok_or_else(|| anyhow::anyhow!("no current project"))?;
+            let operations = state.store.operations(project.id).await?;
             let items = operations.into_iter().rev().take(limit).map(|operation| json!({
                 "revision": operation.revision, "actor": operation.actor,
                 "kind": operation.kind, "summary": operation.summary, "created_at": operation.created_at,
             })).collect::<Vec<_>>();
             Ok(json!({"project_id": project.id, "operations": items}))
         }
-        _ => Err(format!("unknown tool: {name}")),
+        _ => anyhow::bail!("unknown tool: {name}"),
     }
 }
 
-fn check_keys(arguments: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
-    let allowed = allowed.iter().copied().collect::<BTreeSet<_>>();
+fn project_id(arguments: &Map<String, Value>) -> anyhow::Result<Option<Uuid>> {
+    arguments.get("project_id").map(|value| {
+        value.as_str().and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| anyhow::anyhow!("invalid arguments: project_id must be a UUID"))
+    }).transpose()
+}
+
+fn write_target(arguments: &Map<String, Value>) -> anyhow::Result<ProjectTarget> {
+    let project_id = project_id(arguments)?.ok_or_else(|| anyhow::anyhow!("invalid arguments: project_id is required"))?;
+    let expected_revision = arguments.get("expected_revision").and_then(Value::as_u64).filter(|&revision| revision > 0)
+        .ok_or_else(|| anyhow::anyhow!("invalid arguments: expected_revision must be a positive integer"))?;
+    Ok(ProjectTarget { project_id, expected_revision })
+}
+
+fn check_keys(arguments: &Map<String, Value>, allowed: &[&str]) -> anyhow::Result<()> {
     for key in arguments.keys() {
-        if !allowed.contains(key.as_str()) {
-            return Err(format!("invalid arguments: unknown key {key}; expected: {}", allowed.iter().copied().collect::<Vec<_>>().join(", ")));
-        }
+        anyhow::ensure!(allowed.contains(&key.as_str()), "invalid arguments: unknown key {key}; expected: {}", allowed.join(", "));
     }
     Ok(())
 }
 
-fn integer(arguments: &Map<String, Value>, key: &str, default: i64, minimum: i64, maximum: i64) -> Result<i64, String> {
-    let value = arguments.get(key).map(|value| value.as_i64().ok_or_else(|| format!("invalid arguments: {key} must be an integer")))
+fn integer(arguments: &Map<String, Value>, key: &str, default: i64, minimum: i64, maximum: i64) -> anyhow::Result<i64> {
+    let value = arguments.get(key).map(|value| value.as_i64().ok_or_else(|| anyhow::anyhow!("invalid arguments: {key} must be an integer")))
         .transpose()?.unwrap_or(default);
-    if value < minimum || value > maximum {
-        return Err(format!("invalid arguments: {key} must be between {minimum} and {maximum}"));
-    }
+    anyhow::ensure!((minimum..=maximum).contains(&value), "invalid arguments: {key} must be between {minimum} and {maximum}");
     Ok(value)
 }
 
-fn required_string(arguments: &Map<String, Value>, key: &str, minimum: usize, maximum: usize) -> Result<String, String> {
+fn required_string(arguments: &Map<String, Value>, key: &str, minimum: usize, maximum: usize) -> anyhow::Result<String> {
     let value = arguments.get(key).and_then(Value::as_str)
-        .ok_or_else(|| format!("invalid arguments: {key} must be a string"))?;
-    if value.len() < minimum || value.len() > maximum {
-        return Err(format!("invalid arguments: {key} must contain {minimum}–{maximum} bytes"));
-    }
+        .ok_or_else(|| anyhow::anyhow!("invalid arguments: {key} must be a string"))?;
+    anyhow::ensure!((minimum..=maximum).contains(&value.len()), "invalid arguments: {key} must contain {minimum}–{maximum} bytes");
     Ok(value.to_owned())
 }
 
-fn optional_string(arguments: &Map<String, Value>, key: &str, maximum: usize) -> Result<Option<String>, String> {
+fn optional_string(arguments: &Map<String, Value>, key: &str, maximum: usize) -> anyhow::Result<Option<String>> {
     match arguments.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) if value.len() <= maximum => Ok(Some(value.clone())),
-        _ => Err(format!("invalid arguments: {key} must be a string of at most {maximum} bytes")),
+        _ => anyhow::bail!("invalid arguments: {key} must be a string of at most {maximum} bytes"),
     }
 }
 
-fn stringify(error: anyhow::Error) -> String { error.to_string() }
+fn project_schema(mut properties: Value, write_required: Option<&[&str]>) -> Value {
+    properties["project_id"] = json!({"type":"string","format":"uuid"});
+    let mut schema = json!({"type":"object","additionalProperties":false,"properties":properties});
+    if let Some(required) = write_required {
+        schema["properties"]["expected_revision"] = json!({"type":"integer","minimum":1});
+        schema["required"] = json!([&["project_id", "expected_revision"][..], required].concat());
+    }
+    schema
+}
 
 fn tools() -> Vec<Value> {
     vec![
-        tool("get_project_context", "读取当前 CutBot 工程、revision、最近操作、引擎状态和 Provider 摘要。只读，不调用模型。", json!({"type":"object","additionalProperties":false,"properties":{}}), true, false),
+        tool("get_project_context", "读取指定或当前 CutBot 工程、revision、最近操作、引擎状态和 Provider 摘要。只读，不调用模型。", project_schema(json!({}), None), true, false),
         tool("list_audio_library", "按类型和关键词检索本机配乐/音效库。只读。", json!({
             "type":"object","additionalProperties":false,
             "properties":{
@@ -240,27 +266,27 @@ fn tools() -> Vec<Value> {
                 "limit":{"type":"integer","minimum":1,"maximum":100,"default":20}
             }
         }), true, false),
-        tool("inspect_filmcraft_timeline", "调用 FilmCraft CLI 读取当前 .fcproj 的活动 sequence，返回真实轨道、clips、标记与帧率。只读。", json!({"type":"object","additionalProperties":false,"properties":{}}), true, false),
-        tool("inspect_effectcraft_project", "调用 EffectCraft CLI 读取当前 .ecproj 的合成、图层和引擎信息。只读。", json!({"type":"object","additionalProperties":false,"properties":{}}), true, false),
-        tool("add_timeline_marker", "向当前 .fcproj 写入审阅标记。ticks 使用 254016000000 ticks/s；成功后 revision 增加。", json!({
-            "type":"object","additionalProperties":false,"required":["name","ticks"],
-            "properties":{
-                "name":{"type":"string","minLength":1,"maxLength":200},
-                "comment":{"type":"string","maxLength":2000},
-                "ticks":{"type":"integer","minimum":0}
-            }
-        }), false, false),
-        tool("refresh_timeline_outputs", "从当前 .fcproj 重新生成 preview.png 与 final.mp4。会调用 FilmCraft 渲染，revision 增加。", json!({"type":"object","additionalProperties":false,"properties":{}}), false, false),
-        tool("sync_effectcraft", "从已保存的 .ecproj 重渲透明动效并更新 FilmCraft 成片，旧媒体写入 history。调用前必须保存并关闭两个桌面工程，避免并发写同一文件。", json!({"type":"object","additionalProperties":false,"properties":{}}), false, true),
+        tool("inspect_filmcraft_timeline", "调用 FilmCraft CLI 读取指定或当前 .fcproj 的活动 sequence、真实轨道、clips、标记与帧率。只读。", project_schema(json!({}), None), true, false),
+        tool("inspect_effectcraft_project", "调用 EffectCraft CLI 读取指定或当前 .ecproj 的合成和图层；editable_title 为可编辑的原生片头文字，不支持时为 null。只读。", project_schema(json!({}), None), true, false),
+        tool("add_timeline_marker", "向指定工程 .fcproj 写入审阅标记。ticks 使用 254016000000 ticks/s；成功后 revision 增加。写入前先保存并关闭 FilmCraft 桌面工程。", project_schema(json!({
+            "name":{"type":"string","minLength":1,"maxLength":200},
+            "comment":{"type":"string","maxLength":2000},
+            "ticks":{"type":"integer","minimum":0}
+        }), Some(&["name", "ticks"])), false, false),
+        tool("refresh_timeline_outputs", "从指定 .fcproj 重新生成、验收并替换 preview.png 与 final.mp4，旧媒体写入 history。", project_schema(json!({}), Some(&[])), false, false),
+        tool("sync_effectcraft", "从已保存的 .ecproj 重渲透明动效并更新 FilmCraft 成片，旧媒体写入 history。调用前必须保存并关闭两个桌面工程，避免并发写同一文件。", project_schema(json!({}), Some(&[])), false, true),
+        tool("set_effectcraft_title", "改写 CutBot Title 合成中唯一、无动画的 Title 文字层，读回原生文字并重新验收成片。先保存并关闭 FilmCraft 和 EffectCraft 中的此工程。expected_title 必须与原生文字一致。", project_schema(json!({
+            "expected_title":{"type":"string","maxLength":8000},
+            "title":{"type":"string","minLength":1,"maxLength":160}
+        }), Some(&["expected_title", "title"])), false, true),
         tool("search_cutecube_animations", "通过本机 CuteCube MCP 搜索动画模板。只读。", json!({
             "type":"object","additionalProperties":false,"required":["query"],
             "properties":{"query":{"type":"string","minLength":1,"maxLength":120}}
         }), true, true),
         tool("list_model_providers", "列出本机模型 Provider 的配置状态和能力。不返回密钥，不发起模型请求。", json!({"type":"object","additionalProperties":false,"properties":{}}), true, false),
-        tool("get_operation_log", "读取最近的操作日志，用于确认 revision 和人工/AI 操作来源。只读。", json!({
-            "type":"object","additionalProperties":false,
-            "properties":{"limit":{"type":"integer","minimum":1,"maximum":100,"default":20}}
-        }), true, false),
+        tool("get_operation_log", "读取指定或当前工程最近的操作日志、revision 和人工/AI 操作来源。只读。", project_schema(json!({
+            "limit":{"type":"integer","minimum":1,"maximum":100,"default":20}
+        }), None), true, false),
     ]
 }
 
@@ -281,6 +307,7 @@ fn tool(name: &str, description: &str, input_schema: Value, read_only: bool, des
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn tool_catalog_has_unique_names_and_strict_schemas() {
@@ -290,7 +317,11 @@ mod tests {
         assert!(tools.iter().all(|tool| tool["inputSchema"]["type"] == "object"));
         assert!(tools.iter().all(|tool| tool["inputSchema"]["additionalProperties"] == false));
         assert!(names.contains("get_project_context"));
-        assert!(names.contains("sync_effectcraft"));
+        for name in ["add_timeline_marker", "refresh_timeline_outputs", "sync_effectcraft"] {
+            let schema = &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
+            let required = schema["required"].as_array().unwrap();
+            assert!(required.contains(&json!("project_id")) && required.contains(&json!("expected_revision")));
+        }
     }
 
     #[test]

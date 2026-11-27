@@ -4,13 +4,19 @@ mod app;
 mod config;
 mod domain;
 mod mcp;
+mod motion;
 mod presets;
+mod prompts;
 mod store;
 
+use std::{io::Write, sync::Arc};
+
 use app::AppState;
+use axum::http::HeaderValue;
+use tokio::{io::{AsyncBufReadExt, BufReader}, net::TcpListener, sync::Semaphore};
 use config::Config;
 use cutbot_harness::providers;
-use domain::DemoRequest;
+use domain::{Actor, DemoRequest, ProjectTarget};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -95,23 +101,67 @@ async fn main() -> anyhow::Result<()> {
     }
 
     if command == "sync" {
+        let target = parse_sync_target(&args[1..])?;
         let state = AppState::new(config).await?;
-        let manifest = state.sync_effectcraft().await?;
+        let manifest = state.sync_effectcraft_as(target, Actor::Human).await?;
         println!("{}", serde_json::to_string_pretty(&manifest)?);
         return Ok(());
     }
 
+    if command == "serve-desktop" {
+        return serve_desktop(config).await;
+    }
+
     if command != "serve" {
-        anyhow::bail!("usage: cutbot-harness [serve [--port 8787] | mcp | demo [--preset ID] [--cutecube] | sync | animations [QUERY] | providers | provider-check ID | model PROVIDER MODEL PROMPT | doctor]");
+        anyhow::bail!("usage: cutbot-harness [serve [--port 8787] | mcp | demo [--preset ID] [--cutecube] | sync --project-id ID --expected-revision REV | animations [QUERY] | providers | provider-check ID | model PROVIDER MODEL PROMPT | doctor]");
     }
     let port = args.windows(2).find(|pair| pair[0] == "--port").map(|pair| &pair[1])
         .and_then(|port| port.parse::<u16>().ok())
         .or_else(|| std::env::var("CUTBOT_PORT").ok()?.parse().ok()).unwrap_or(8787);
     let state = AppState::new(config).await?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     println!("CutBot harness → http://{}", listener.local_addr()?);
     println!("root → {}", state.config.root.display());
     println!("data → {}", state.config.data_dir.display());
-    axum::serve(listener, api::router(state)).await?;
+    axum::serve(listener, api::router(state, Arc::new(Semaphore::new(1)), None)).await?;
     Ok(())
+}
+
+async fn serve_desktop(config: Config) -> anyhow::Result<()> {
+    // The launcher sends one ephemeral key over its private stdin pipe, never argv or environment.
+    // Closing that pipe (including when the launcher dies) releases this listener.
+    let mut input = BufReader::new(tokio::io::stdin()).lines();
+    let key = input.next_line().await?.ok_or_else(|| anyhow::anyhow!("missing desktop session"))?;
+    anyhow::ensure!(key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()), "invalid desktop session");
+    let mut key = HeaderValue::from_str(&key)?;
+    key.set_sensitive(true);
+    let state = AppState::new(config).await?;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let writes = Arc::new(Semaphore::new(1));
+    let router = api::router(state, writes.clone(), Some(key));
+    println!("CUTBOT_DESKTOP_READY {}", listener.local_addr()?.port());
+    std::io::stdout().flush()?;
+    axum::serve(listener, router).with_graceful_shutdown(async move {
+        let _ = input.next_line().await;
+    }).await?;
+    let _idle = writes.acquire().await?;
+    Ok(())
+}
+
+fn parse_sync_target(args: &[String]) -> anyhow::Result<ProjectTarget> {
+    let mut project_id = None;
+    let mut expected_revision = None;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(flag) = args.next() {
+        let value = args.next().ok_or_else(|| anyhow::anyhow!("missing value for {flag}"))?;
+        match flag {
+            "--project-id" if project_id.is_none() => project_id = Some(uuid::Uuid::parse_str(value)?),
+            "--expected-revision" if expected_revision.is_none() => expected_revision = Some(value.parse::<u64>()?),
+            _ => anyhow::bail!("unknown or repeated sync option: {flag}"),
+        }
+    }
+    match (project_id, expected_revision) {
+        (Some(project_id), Some(expected_revision @ 1..)) => Ok(ProjectTarget { project_id, expected_revision }),
+        _ => anyhow::bail!("usage: cutbot-harness sync --project-id ID --expected-revision REV (REV must be positive)"),
+    }
 }

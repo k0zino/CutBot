@@ -1,0 +1,21 @@
+{
+  "name": "cutbot-desktop",
+  "productName": "CutBot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop workspace for CutBot's Rust editing harness",
+  "license": "MIT",
+  "main": "main.cjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node scripts/dev.cjs",
+    "pack": "node scripts/pack.mjs",
+    "test": "node scripts/build-core.cjs && node --test test/core.test.cjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.0",
+    "electron": "45.5.0"
+  }
+}

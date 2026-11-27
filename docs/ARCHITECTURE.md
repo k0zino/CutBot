@@ -27,6 +27,14 @@ CutBot 应该是**剪辑意图与执行的控制面**，不是第四个画面引
 
 第一版刻意采用 **CLI/MCP 进程边界**，不直接链接 ArtCraft crate，也不直接改写 `.fcproj` / `.ecproj` 内部 JSON。这样引擎 Schema 迁移仍由原引擎负责。
 
+### 2.1 桌面工作台
+
+`desktop/` 是 Electron 宿主，和浏览器版共用 Axum 内置的 `web/`，不嵌入上游编辑器。它通过 stdin 启动 `serve-desktop` 并传入一次性会话标识；Rust 绑定回环地址和动态端口。标识只由主进程给同源请求加头，不放到页面、URL 或参数里。窗口启用渲染器沙箱和上下文隔离，无 Node 集成、无通用 IPC。窗口退出时关闭启动管道，服务停止接收新连接，并等待已接受的原生写入。
+
+`web/native-view.js` 投影原生轨道、片段、标记和合成图层，不实现原生剪辑。默认看已验收 MP4，也可从同一个监视器打开 FilmCraft 会话：`filmcraft_live.rs` 创建同目录独立 `.fcproj` 副本，启动拥有私有随机认证的 FilmCraft 实例，仅通过回环控制通道获取 Program 面板 PNG、活动序列与选区，及发送播放、暂停和整数 ticks 定位。请求核对 CutBot 工程 / revision、会话和原生工程路径。副本落后时不会被当作新 revision 重新连上；原生切换工程或另存后停止镜像。截图与原生读回不是原子事件；上游没有将目标工程和序列条件与执行放在一起的控制命令，因此不开放活动会话的持久编辑。镜像不传音、不复制时间线引擎。
+
+工作台轮询只读取当前工程已提交 revision，不会调用模型。片头写入基于 revision 与原文字比较，由 EffectCraft CLI 保存到临时 `.ecproj`，读回验证后重渲并验收，最后发布原生文件和新 revision。失败会尝试恢复先前媒体；这不是跨文件崩溃事务。提示词是本机独立资料库，读写不改变任何工程 revision，更新和删除需要提示词自己的 revision。
+
 ## 3. 时间与操作模型
 
 CutBot 与两个引擎使用同一整数时间基：
@@ -81,14 +89,14 @@ EffectCraft commands → title.ecproj → title-alpha.mov (ProRes 4444)
                                                └─ final.mp4
 ```
 
-- `.ecproj` 始终是动效的可编辑源；
+- 对于 EffectCraft 动效，`.ecproj` 是可编辑源；CuteCube 的已确认模板渲染作为素材使用，不能伪装成可编辑 EffectCraft 合成；
 - `.fcproj` 始终是时间线的可编辑源；
 - MOV 是可再生的中间产物，不作为动效事实来源；
-- 人修改并保存 `.ecproj` 后，`sync` 重渲 MOV，再从当前 `.fcproj` 重建输出；
-- 被替换的媒体进入 `history/revision-*`；
+- 人修改、保存并关闭 `.ecproj` 后，`sync` 按工程 ID 与预期 revision 重渲片头和存在的 `CutBot Highlight`，再从对应 `.fcproj` 重建输出；
+- 原生时间线由 FilmCraft inspect 校验，MP4 由 FFprobe 验收；被替换的媒体进入 `history/revision-*`；
 - 操作日志记录同步，而不是重建或覆盖人的原生工程。
 
-当前是**交替编辑**。CLI 与桌面同时写同一文件仍有最后保存者覆盖风险。正式的实时路径：
+已登记原件仍是**交替编辑**。CLI 与桌面同时写同一文件仍有最后保存者覆盖风险；桌面镜像只连独立副本。未来的原件编辑路径：
 
 ```text
 CutBot → MCP bridge → 唯一活动的 FilmCraft / EffectCraft 桌面会话
@@ -97,6 +105,8 @@ CutBot → MCP bridge → 唯一活动的 FilmCraft / EffectCraft 桌面会话
 桌面 bridge 返回同一份 UI 与引擎状态；headless CLI 用于无人值守生成、CI 和批处理。
 
 ## 5. 风格模板应该逐步成为剪辑 DSL
+
+`src/motion.rs` 是单个槽位的首版：`V3 / 3–6 秒`。搜索阶段仅请求 CuteCube 目录和模板详情；精确用途、免费资格、资源默认值、输出帧数不符即可选择 EffectCraft。只有明确的 `motion.choice` 才决定渲染；重新验证候选发生变化时拒绝提交。验证覆盖指导选择的透明 MOV 规格、实际时间线轨道和起止 ticks、最终成片，记入 `project.compile` 回执，不依赖模型。
 
 当前 `presets/*.json` 已包含：
 
@@ -194,12 +204,12 @@ sync_native_project
 
 ## 9. 存储、任务与安全
 
-Demo 使用原子替换 JSON + JSONL，便于检查和调试。正式版本建议：
+Demo 使用原子替换 JSON 和追加 JSONL。一个数据目录写锁覆盖 Web、CLI 和 MCP，从 revision 校验持有到提交；已有写入时拒绝新写入。新工程验收通过后才更新默认工程；音频删除检查所有工程清单上的已登记引用。文件锁不等于跨文件事务或桌面冲突检测。正式版本建议：
 
 - SQLite/PostgreSQL：项目、revision、素材索引和任务状态；
 - 内容寻址 Artifact Store：分析、代理、预览、渲染缓存；
 - 持久任务队列：ASR、CuteCube、EffectCraft、FilmCraft 分离并发限制；
-- `expected_revision + idempotency_key` 防止重复和过期操作；
+- 当前显式 `project_id + expected_revision` 拒绝目标不明和过期写入；后续补充批处理和 `idempotency_key` 防止重复执行；
 - 文件监视或 bridge 事件，把人的外部保存纳入 revision；
 - 所有引擎命令使用参数数组，不经过 shell 拼接；
 - 本地 API 只暴露已登记 Artifact，不提供任意路径读取；

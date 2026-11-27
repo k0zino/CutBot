@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::{adapters::process::{run, run_json}, config::Config, domain::{Artifact, StylePreset}, store::atomic_json};
 
@@ -8,13 +8,18 @@ pub struct EffectCraftOutput {
     pub project: Artifact,
     pub movie: Artifact,
     pub preview: Artifact,
+    pub highlight: Option<Artifact>,
 }
+
+const HIGHLIGHT_COMP: &str = "CutBot Highlight";
+const HIGHLIGHT_LAYER: &str = "Highlight";
 
 pub async fn create_title(
     config: &Config,
     project_dir: &Path,
     preset: &StylePreset,
     requested_title: &str,
+    highlight_text: Option<&str>,
 ) -> anyhow::Result<EffectCraftOutput> {
     let cli = config.effectcraft_cli()?;
     let ecproj = project_dir.join("title.ecproj");
@@ -51,6 +56,20 @@ pub async fn create_title(
     if style.glow {
         commands.push(json!({"command":"effect.apply","params":{"layers":["Title"],"effect":"Glow"}}));
     }
+    if let Some(text) = highlight_text {
+        let count = text.chars().count().max(1) as u32;
+        let size = (height * 8 / 100).min(width * 82 / 100 / count).max(1);
+        commands.extend([
+            json!({"command":"comp.new","params":{"name":HIGHLIGHT_COMP,"width":width,"height":height,"frameRate":preset.canvas.frame_rate.as_f64(),"duration":3}}),
+            json!({"command":"layer.newText","params":{"name":HIGHLIGHT_LAYER,"text":text,"position":[center_x,height * 79 / 100],"size":size,
+                "fill":style.text,"stroke":"#0C1118","strokeWidth":2,"applyStroke":true,"justify":"center","fauxBold":true}}),
+            json!({"command":"prop.addKey","params":{"layer":HIGHLIGHT_LAYER,"path":"transform/opacity","time":0,"timeBase":"comp","value":0}}),
+            json!({"command":"prop.addKey","params":{"layer":HIGHLIGHT_LAYER,"path":"transform/opacity","time":0.25,"timeBase":"comp","value":100}}),
+            json!({"command":"prop.addKey","params":{"layer":HIGHLIGHT_LAYER,"path":"transform/opacity","time":2.75,"timeBase":"comp","value":100}}),
+            json!({"command":"prop.addKey","params":{"layer":HIGHLIGHT_LAYER,"path":"transform/opacity","time":3,"timeBase":"comp","value":0}}),
+            json!({"command":"comp.open","params":{"comp":TITLE_COMP}}),
+        ]);
+    }
     commands.push(json!({"command":"file.saveAs","params":{"path":ecproj}}));
     atomic_json(&command_file, &commands).await?;
 
@@ -58,6 +77,16 @@ pub async fn create_title(
         "--empty", "run", "--commands", &command_file.to_string_lossy(), "--json",
     ])).await?;
     render_project(config, &ecproj, &movie, &preview).await?;
+    let highlight = if let Some(text) = highlight_text {
+        let property = run_json(cli, &strings(&["--project", &ecproj.to_string_lossy(), "get", HIGHLIGHT_COMP, HIGHLIGHT_LAYER, TITLE_PROPERTY, "--json"])).await?;
+        anyhow::ensure!(property["value"].as_str() == Some(text), "EffectCraft did not save the highlight text");
+        let path = project_dir.join("highlight-alpha.mov");
+        render_highlight(config, &ecproj, &path).await?;
+        Some(Artifact {
+            role: "effectcraft_highlight".into(), provider: "effectcraft".into(), path,
+            metadata: [("composition".into(), HIGHLIGHT_COMP.into())].into_iter().collect(),
+        })
+    } else { None };
 
     Ok(EffectCraftOutput {
         project: Artifact {
@@ -72,6 +101,7 @@ pub async fn create_title(
             role: "title_preview".into(), provider: "effectcraft".into(), path: preview,
             metadata: Default::default(),
         },
+        highlight,
     })
 }
 
@@ -80,15 +110,52 @@ pub async fn inspect(config: &Config, project: &Path) -> anyhow::Result<serde_js
     run_json(cli, &strings(&["--project", &project.to_string_lossy(), "info", "--json"])).await
 }
 
-pub async fn render_project(config: &Config, ecproj: &Path, movie: &Path, preview: &Path) -> anyhow::Result<()> {
-    let cli = config.effectcraft_cli()?;
-    run(cli, &strings(&[
-        "--project", &ecproj.to_string_lossy(), "render", "--comp", "CutBot Title",
+const TITLE_COMP: &str = "CutBot Title";
+const TITLE_LAYER: &str = "Title";
+const TITLE_PROPERTY: &str = "text/sourceText";
+
+/// Limit in-app editing to the unambiguous, non-animated generated title.
+pub async fn editable_title(config: &Config, project: &Path, info: &Value) -> anyhow::Result<Option<String>> {
+    let comp = &info["activeComp"];
+    let mut matches = comp["layers"].as_array().into_iter().flatten().filter(|layer| layer["name"] == TITLE_LAYER);
+    if comp["name"] != TITLE_COMP || !matches.next().is_some_and(|layer| layer["type"] == "Text") || matches.next().is_some() {
+        return Ok(None);
+    }
+    let property = run_json(config.effectcraft_cli()?, &strings(&[
+        "--project", &project.to_string_lossy(), "get", TITLE_COMP, TITLE_LAYER, TITLE_PROPERTY, "--json",
+    ])).await?;
+    Ok((property["animated"] == false && property["expression"].is_null())
+        .then(|| property["value"].as_str().map(str::to_owned)).flatten())
+}
+
+pub async fn stage_title(config: &Config, source: &Path, staged: &Path, text: &str) -> anyhow::Result<()> {
+    run_json(config.effectcraft_cli()?, &strings(&[
+        "--project", &source.to_string_lossy(), "--save-as", &staged.to_string_lossy(),
+        "exec", "layer.setText", "--params", &json!({"layer":TITLE_LAYER,"text":text}).to_string(), "--json",
+    ])).await?;
+    let info = inspect(config, staged).await?;
+    let saved = editable_title(config, staged, &info).await?;
+    anyhow::ensure!(saved.as_deref() == Some(text), "EffectCraft did not save the requested title");
+    Ok(())
+}
+
+async fn render_alpha(config: &Config, ecproj: &Path, comp: &str, movie: &Path) -> anyhow::Result<()> {
+    run(config.effectcraft_cli()?, &strings(&[
+        "--project", &ecproj.to_string_lossy(), "render", "--comp", comp,
         "--out", &movie.to_string_lossy(), "--format", "prores", "--channels", "rgba",
         "--prores", "4444", "--audio", "off", "--json",
     ])).await?;
-    run(cli, &strings(&[
-        "--project", &ecproj.to_string_lossy(), "render-frame", "--comp", "CutBot Title",
+    Ok(())
+}
+
+pub async fn render_highlight(config: &Config, ecproj: &Path, movie: &Path) -> anyhow::Result<()> {
+    render_alpha(config, ecproj, HIGHLIGHT_COMP, movie).await
+}
+
+pub async fn render_project(config: &Config, ecproj: &Path, movie: &Path, preview: &Path) -> anyhow::Result<()> {
+    render_alpha(config, ecproj, TITLE_COMP, movie).await?;
+    run(config.effectcraft_cli()?, &strings(&[
+        "--project", &ecproj.to_string_lossy(), "render-frame", "--comp", TITLE_COMP,
         "--time", "1.5", "--max-side", "960", "--transparent",
         "--out", &preview.to_string_lossy(), "--json",
     ])).await?;

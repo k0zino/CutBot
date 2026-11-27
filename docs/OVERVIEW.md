@@ -146,7 +146,7 @@ api_key = { file = "/absolute/path/to/credential" }
 │  ├─ Project Store：project.json / operations.jsonl          │
 │  ├─ Style Presets：风格模板                                 │
 │  ├─ Audio Library：配乐 / 音效                              │
-│  ├─ Generation Lock / Library Lock                          │
+│  ├─ 数据目录写锁（Web / CLI / MCP）                          │
 │  └─ Provider Registry / Router                              │
 └───────────────┬──────────────────────────────┬──────────────┘
                 │                              │
@@ -176,9 +176,9 @@ api_key = { file = "/absolute/path/to/credential" }
 
 ## 4. 运行时组件
 
-### 4.1 Web 控制台
+### 4.1 浏览器与 Electron 工作台
 
-`web/` 是无框架、无构建步骤的原生 HTML / CSS / JavaScript。
+`web/` 是无框架、无构建步骤的原生 HTML / CSS / JavaScript。浏览器和 Electron 共用同一界面；Electron 自行启动仅绑定回环地址的 Rust 核心，关窗后回收服务。
 
 它负责：
 
@@ -186,10 +186,11 @@ api_key = { file = "/absolute/path/to/credential" }
 - 输入 Brief 和标题；
 - 选择配乐 / 音效；
 - 触发规则编译 Demo；
-- 预览成片；
-- 打开 FilmCraft / EffectCraft；
-- 写入审阅标记；
-- 触发 EffectCraft 回同步；
+- 切换已完成工程，预览或下载所选工程的成片；
+- 查看 FilmCraft 真实轨道并定位成片、查看 EffectCraft 合成与真实图层；
+- 写入审阅标记，修改受支持的原生片头文字并重渲；
+- 在原生编辑器中打开工程，或在保存关闭后触发 EffectCraft 回同步；
+- 跟踪当前工程已提交的人工、Agent 与系统操作；
 - 查看 Provider 状态并显式调用模型。
 
 控制台不直接访问文件系统，也不接收模型密钥。所有操作走本地 HTTP API。
@@ -200,21 +201,25 @@ api_key = { file = "/absolute/path/to/credential" }
 
 ```text
 GET  /api/health
-GET  /api/bootstrap
+GET  /api/bootstrap[?project_id=UUID]
 GET  /api/providers
 POST /api/model/generate
 POST /api/project/demo
-POST /api/project/sync/effectcraft
-POST /api/project/marker
-POST /api/project/open/{engine}
-GET  /api/project/artifact/{role}
+GET  /api/projects/{project_id}/revision
+GET  /api/projects/{project_id}/inspect/{engine}
+POST /api/projects/{project_id}/effectcraft/title
+POST /api/projects/{project_id}/sync/effectcraft
+POST /api/projects/{project_id}/marker
+POST /api/projects/{project_id}/open/{engine}
+GET  /api/projects/{project_id}/artifact/{role}
 POST /api/library/upload
 GET  /api/library/{id}/media
 DELETE /api/library/{id}
+GET  /api/cutecube/health
 GET  /api/cutecube/animations
 ```
 
-媒体接口支持 HTTP Range，可拖动视频进度条。API 只暴露已登记 Artifact，不提供任意路径读取。
+标记、片头和回同步请求体都必须传 `expected_revision`，片头修改还需要匹配 `expected_title`。媒体接口支持 HTTP Range，可拖动视频进度条。API 只暴露已登记 Artifact，不提供任意路径读取。`/api/health` 只报告 CuteCube 是否配置，`/api/cutecube/health` 显式发起短时认证 ping，不调用模型或渲染。
 
 ### 4.3 AppState
 
@@ -226,8 +231,6 @@ Store
 StylePreset[]
 DemoMedia
 ProviderRegistry
-generation_lock
-library_lock
 ```
 
 主要职责：
@@ -255,6 +258,8 @@ data/
 │   ├── preview.png
 │   ├── final.mp4
 │   └── history/revision-*/
+├── current-project         # 默认打开的已验收工程
+├── .cutbot-write.lock      # 运行时文件锁
 ├── library.json
 ├── media/
 └── uploads/
@@ -287,7 +292,8 @@ human / ai / system
 
 - 上传、分类为 music / sfx；
 - 标签、搜索、试听；
-- 删除前检查当前工程引用；
+- 删除前检查所有已登记工程的清单引用；
+- 编译 Demo 时配乐和音效按素材长度与预设边界裁切；
 - 内置 Demo 音频不可删除。
 
 正式版本还需要响度、BPM、波形、版权、内容 hash 和向量检索。
@@ -300,8 +306,8 @@ human / ai / system
 |---|---|
 | `filmcraft.rs` | 新建工程、导入素材、放置 clips、混音、标记、预览、导出、inspect |
 | `effectcraft.rs` | 新建合成、文字、关键帧、效果、透明 ProRes、inspect |
-| `cutecube.rs` | 搜索模板、提交渲染、轮询、获取透明成片 |
-| `media.rs` | 生成 Demo 素材、管理音频库文件 |
+| `cutecube.rs` | 认证探测、搜索模板、提交渲染、轮询、获取透明成片 |
+| `media.rs` | 生成 Demo 素材、用 FFprobe 验收成片 |
 | `process.rs` | 外部进程调用、JSON / JSONL 解析、错误截断 |
 
 所有外部子进程显式关闭 stdin，避免吞掉 stdio MCP 请求。
@@ -310,7 +316,7 @@ human / ai / system
 
 `src/mcp.rs` 是给 Codex / Claude Code 等外部 Agent 的 stdio MCP Server。
 
-当前 10 个工具：
+当前 11 个工具：
 
 ```text
 get_project_context
@@ -320,6 +326,7 @@ inspect_effectcraft_project
 add_timeline_marker
 refresh_timeline_outputs
 sync_effectcraft
+set_effectcraft_title
 search_cutecube_animations
 list_model_providers
 get_operation_log
@@ -329,7 +336,7 @@ get_operation_log
 
 - 严格参数 Schema，未知参数返回工具错误；
 - 只读工具和写入工具通过 annotations 区分；
-- 写入操作记录为 `Actor::Ai`；
+- 写入操作要求 `project_id + expected_revision`，并记录为 `Actor::Ai`；
 - 不暴露任意 shell、任意文件读写或直接改工程 JSON；
 - 工具结果不包含密钥。
 
@@ -575,10 +582,7 @@ allow_fallback = false
 
 ### 9.1 锁
 
-`AppState` 有两个互斥锁：
-
-- `generation_lock`：串行化工程生成、标记写入、回同步、重新渲染；
-- `library_lock`：串行化音频库变更。
+`Store` 使用同一数据目录的 `.cutbot-write.lock` 协调 Web、CLI、stdio MCP 进程。工程与音频库写入共用这把锁，避免生成时素材被另一进程删除。写锁被占用则返回 `data_busy`，不排队。
 
 ### 9.2 revision
 
@@ -590,16 +594,7 @@ manifest.updated_at = now
 append(operation)
 ```
 
-未来的 `EditOp` 协议会增加：
-
-```json
-{
-  "expected_revision": 17,
-  "idempotency_key": "intro-title-v1"
-}
-```
-
-用于防止过期写入和重复执行。
+现有标记、回同步和重渲染必须绑定 `project_id + expected_revision`，锁内校验；冲突时不调用原生引擎。新工程通过验收才更新默认指针，重渲 QA 失败会保留原产物。跨文件崩溃恢复、批处理与 `idempotency_key` 仍留给后续 `EditOp` 协议。
 
 ### 9.3 交替编辑
 
@@ -649,6 +644,7 @@ cargo test
 cargo test --features provider-bedrock
 python3 scripts/verify-providers.py
 python3 scripts/verify-mcp.py
+python3 scripts/verify-projects.py
 python3 scripts/verify-demo.py --cutecube
 ```
 
@@ -710,7 +706,7 @@ CutBot/
 │   ├── api.rs             Axum HTTP API
 │   ├── mcp.rs             stdio MCP Server
 │   ├── domain.rs          项目、模板、Artifact、Operation、时间模型
-│   ├── store.rs           原子 JSON / JSONL 持久化
+│   ├── store.rs           数据目录锁、JSON 清单、追加 JSONL 日志
 │   ├── config.rs          引擎路径、CuteCube 配置、健康检查
 │   ├── presets.rs         内置风格模板加载
 │   ├── adapters/

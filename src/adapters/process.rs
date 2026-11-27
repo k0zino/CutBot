@@ -3,7 +3,7 @@ use std::{path::Path, process::{Output, Stdio}};
 use tokio::process::Command;
 
 pub async fn run(program: &Path, args: &[String]) -> anyhow::Result<Output> {
-    let output = Command::new(program).args(args).stdin(Stdio::null()).output().await.map_err(|error| {
+    let output = Command::new(program).args(args).stdin(Stdio::null()).kill_on_drop(true).output().await.map_err(|error| {
         anyhow::anyhow!("failed to start {}: {error}", program.display())
     })?;
     if !output.status.success() {

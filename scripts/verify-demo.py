@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from fractions import Fraction
 from urllib.request import urlopen
 from urllib.error import URLError
 
@@ -38,6 +39,30 @@ def executable(env_name, candidates, fallback=None):
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def probe_streams(ffprobe, path):
+    return json.loads(run([
+        ffprobe, '-v', 'error', '-show_entries',
+        'stream=codec_type,codec_name,nb_frames,avg_frame_rate,width,height,pix_fmt',
+        '-of', 'json', path,
+    ], capture_output=True).stdout)['streams']
+
+
+def verify_final(ffprobe, path, expected):
+    streams = probe_streams(ffprobe, path)
+    video = next(stream for stream in streams if stream['codec_type'] == 'video')
+    assert video['codec_name'] == 'h264'
+    assert (video['width'], video['height']) == (960, 540)
+    assert Fraction(video['avg_frame_rate']) == Fraction(expected['rate']['num'], expected['rate']['den'])
+    assert int(video['nb_frames']) == expected['frames'], (path, video)
+    assert any(stream['codec_type'] == 'audio' and stream['codec_name'] == 'aac' for stream in streams)
+
+
+def verify_alpha(ffprobe, path):
+    video = next(stream for stream in probe_streams(ffprobe, path) if stream['codec_type'] == 'video')
+    assert video['codec_name'] == 'prores' and video['pix_fmt'].startswith('yuva'), (path, video)
+    return int(video['nb_frames'])
 
 
 def main():
@@ -79,22 +104,26 @@ def main():
         assert len((project / 'operations.jsonl').read_text().splitlines()) == 1
         assert json.loads((project / 'timeline.fcproj').read_text())['format'] == 'filmcraft.project'
         assert json.loads((project / 'title.ecproj').read_text())['schema'] >= 1
-        media = json.loads(run([ffprobe, '-v', 'error', '-show_entries', 'stream=codec_type,nb_frames,r_frame_rate', '-of', 'json', project / 'final.mp4'], capture_output=True).stdout)
-        video = next(stream for stream in media['streams'] if stream['codec_type'] == 'video')
-        assert int(video['nb_frames']) == expected['frames'], (preset, video)
+        verify_final(ffprobe, project / 'final.mp4', expected)
+        assert verify_alpha(ffprobe, project / 'title-alpha.mov') == 4 * expected['rate']['num']
         if use_cutecube:
             artifact = next(item for item in manifest['artifacts'] if item['role'] == 'cutecube_animation')
             cuteclip = next(item for item in clips if item['name'].startswith('CuteCube-'))
-            assert cuteclip['durationFrames'] == int(artifact['metadata']['frames'])
+            assert cuteclip['durationFrames'] == int(artifact['metadata']['frames']) == verify_alpha(ffprobe, artifact['path'])
         results.append({'preset': preset, 'project': manifest['id'], 'frames': expected['frames'], 'clips': len(clips), 'cutecube': use_cutecube})
 
         if preset == 'cinematic':
             movie_hash = digest(project / 'title-alpha.mov')
+            preview_hash = digest(project / 'preview.png')
             run([effectcraft, '--project', project / 'title.ecproj', '--save', 'exec', 'layer.setText', '--params', '{"layer":"Title","text":"ROUNDTRIP"}', '--json'], capture_output=True)
-            synced = json.loads(run(['cargo', 'run', '--quiet', '--', 'sync'], cwd=ROOT, env=env, capture_output=True).stdout)
-            assert synced['revision'] == 3
+            synced = json.loads(run([
+                'cargo', 'run', '--quiet', '--', 'sync', '--project-id', manifest['id'], '--expected-revision', str(manifest['revision']),
+            ], cwd=ROOT, env=env, capture_output=True).stdout)
+            assert synced['id'] == manifest['id'] and synced['revision'] == 3
             assert digest(project / 'title-alpha.mov') != movie_hash
-            assert (project / 'history/revision-3/title-alpha.mov').is_file()
+            assert digest(project / 'preview.png') != preview_hash
+            assert digest(project / 'history/revision-3/title-alpha.mov') == movie_hash
+            verify_final(ffprobe, project / 'final.mp4', expected)
             operations = [json.loads(line) for line in (project / 'operations.jsonl').read_text().splitlines()]
             assert operations[-1]['kind'] == 'effectcraft.sync'
             results[-1]['roundtrip'] = True

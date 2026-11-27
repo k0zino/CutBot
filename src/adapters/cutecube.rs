@@ -21,7 +21,7 @@ impl RenderedAnimation {
     pub fn duration_ticks(&self) -> Option<i64> {
         match (self.frames, self.fps) {
             (Some(frames), Some(fps)) if frames >= 0 && fps > 0 => {
-                Some(frames * crate::domain::TICKS_PER_SECOND / fps as i64)
+                frames.checked_mul(crate::domain::TICKS_PER_SECOND).map(|ticks| ticks / i64::from(fps))
             }
             _ => None,
         }
@@ -33,8 +33,18 @@ impl CuteCubeClient {
         Self { config, http: reqwest::Client::new() }
     }
 
+    pub async fn ping(&self) -> anyhow::Result<()> {
+        let result = self.rpc("ping", json!({})).await?;
+        anyhow::ensure!(result.is_object(), "CuteCube MCP returned an invalid ping response");
+        Ok(())
+    }
+
     pub async fn list_animations(&self, query: &str) -> anyhow::Result<Value> {
         self.call("list_animations", json!({"query":query,"limit":20})).await
+    }
+
+    pub async fn animation(&self, id: u32) -> anyhow::Result<Value> {
+        self.call("get_animation", json!({"id":id})).await
     }
 
     pub async fn render(&self, template_id: u32, height: u32, fps: u32) -> anyhow::Result<RenderedAnimation> {
@@ -54,9 +64,7 @@ impl CuteCubeClient {
                     if !path.is_file() { anyhow::bail!("CuteCube output does not exist: {}", path.display()); }
                     return Ok(RenderedAnimation { path, job_id, frames, fps });
                 }
-                "failed" | "interrupted" | "cancelled" => {
-                    anyhow::bail!("CuteCube render failed: {}", status["error"].as_str().unwrap_or("unknown error"));
-                }
+                "failed" | "interrupted" | "cancelled" => anyhow::bail!("CuteCube render did not complete"),
                 _ => tokio::time::sleep(Duration::from_secs(2)).await,
             }
         }
@@ -64,28 +72,37 @@ impl CuteCubeClient {
     }
 
     async fn call(&self, name: &str, arguments: Value) -> anyhow::Result<Value> {
-        let token = self.config.token().await?;
-        let response = self.http.post(&self.config.url)
-            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-            .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}))
-            .send().await?;
-        let status = response.status();
-        let body: Value = response.json().await?;
-        if !status.is_success() {
-            anyhow::bail!("CuteCube HTTP {status}: {body}");
-        }
-        if let Some(error) = body.get("error") {
-            anyhow::bail!("CuteCube RPC error: {error}");
-        }
-        let result = &body["result"];
-        if result["isError"].as_bool() == Some(true) {
-            anyhow::bail!("CuteCube tool error: {}", result["structuredContent"]);
-        }
+        let result = self.rpc("tools/call", json!({"name":name,"arguments":arguments})).await?;
+        anyhow::ensure!(result["isError"].as_bool() != Some(true), "CuteCube rejected {name}; check the template and authorization");
         if !result["structuredContent"].is_null() {
             return Ok(result["structuredContent"].clone());
         }
         let text = result["content"][0]["text"].as_str().unwrap_or("null");
         Ok(serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.into())))
+    }
+
+    async fn rpc(&self, method: &str, params: Value) -> anyhow::Result<Value> {
+        let token = self.config.token().await?;
+        let timeout = if method == "ping" { Duration::from_secs(5) } else { Duration::from_secs(30) };
+        let response = self.http.post(&self.config.url)
+            .bearer_auth(token)
+            .timeout(timeout)
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+            .send().await.map_err(|error| if error.is_timeout() {
+                anyhow::anyhow!("CuteCube MCP request timed out")
+            } else {
+                anyhow::anyhow!("could not connect to CuteCube MCP")
+            })?;
+        let status = response.status();
+        // Upstream error bodies or request URLs may contain credentials.
+        anyhow::ensure!(status.is_success(), "CuteCube MCP returned HTTP {status}");
+        let mut body: Value = response.json().await.map_err(|_| anyhow::anyhow!("CuteCube MCP response is not JSON"))?;
+        anyhow::ensure!(body["jsonrpc"] == "2.0" && body["id"] == 1, "invalid CuteCube MCP response");
+        if let Some(error) = body.get("error") {
+            anyhow::bail!("CuteCube MCP error (code {})", error["code"].as_i64().unwrap_or(-32603));
+        }
+        body.as_object_mut().and_then(|result| result.remove("result"))
+            .ok_or_else(|| anyhow::anyhow!("CuteCube MCP response is missing result"))
     }
 }
 
