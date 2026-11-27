@@ -20,6 +20,7 @@
 - EffectCraft 人工修改后的重渲回同步，旧媒体进入 `history/revision-*`；
 - FilmCraft 审阅标记写入；
 - Electron 桌面端与浏览器共用无框架工作台，监视器、时间线和协作记录同屏；桌面端可镜像 FilmCraft 活动会话的原生 Program 面板；
+- 本机字幕审阅：本地 Whisper 转写、点听并修正文稿和时间、保留原始听写、导出 SRT；不写剪辑工程；
 - 本机提示词库支持分类、搜索、保存、修改、删除和填入模型测试表单；操作本身不调用模型；
 - 工作台内可定位 FilmCraft 片段、写入审阅标记，以及修改受支持的 EffectCraft 片头文字并重渲；
 - 协作面板跟踪当前工程已提交的 revision，区分人工、系统和外部 Agent（MCP），显示标记位置和片头文字前后对比；
@@ -82,6 +83,10 @@ cargo run -- serve --port 8787
 ```
 
 打开 <http://127.0.0.1:8787>。数据默认写入 `data/`。`target/`、`data/`、`.cache/` 和 `.runtime/` 均不进入版本控制。
+
+### 可选：配置本机字幕转写
+
+安装 `whisper-cli`，准备本地模型，设置 `CUTBOT_WHISPER_CLI` / `CUTBOT_WHISPER_MODEL` 后启动。打开「字幕」选择音视频，再明确开始转写。没有本机引擎仍可审阅已有记录；不会自动下载模型或发送音频到云端。详见 [字幕安装与使用](docs/SUBTITLES.md)。
 
 ### 可选：启动隔离 CuteCube MCP
 
@@ -206,6 +211,8 @@ python3 scripts/verify-demo.py --cutecube
 # 先 cargo build；FilmCraft bridge 验收需要原生桌面环境
 python3 scripts/verify-filmcraft-live.py
 python3 scripts/verify-motion.py --cutecube
+# 配置本机 Whisper 后，验证真实转写、听审音轨与 SRT
+python3 scripts/verify-subtitles.py
 ```
 
 `--cutecube` 需要先在另一个终端启动 `./scripts/dev-cutecube.sh`（隔离数据目录，不会修改 CuteCube 用户工程）。
@@ -225,6 +232,7 @@ python3 scripts/verify-motion.py --cutecube
 
 - [项目架构与原理总览](docs/OVERVIEW.md)
 - [架构与项目边界](docs/ARCHITECTURE.md)
+- [本机字幕审阅、Whisper 配置与导出](docs/SUBTITLES.md)
 - [模型 Provider 接入](docs/PROVIDERS.md)
 - [外部 Agent / Codex MCP 接入](docs/MCP.md)
 - [下一阶段路线](docs/ROADMAP.md)
@@ -233,7 +241,7 @@ python3 scripts/verify-motion.py --cutecube
 ## 当前边界
 
 - 直接 Provider 已支持显式模型调用，外部 Agent 已支持 stdio MCP 检查与有限写入；两者尚未接入统一的自动 `EditOps` 规划执行。
-- ASR、语义检索、自动粗剪、模型 QA 尚未实现。
+- 首版 ASR 只做独立字幕审阅和 SRT，不做词级对齐、说话人分离或自动写入工程；语义检索、自动粗剪和模型 QA 尚未实现。
 - 当前 Provider 使用非流式生成；Bedrock 初版仅开放文本 Converse，Vertex 的短期 OAuth token 由部署环境提供；
 - 风格预设目前驱动画布、时长、标题、动效与音频增益，还不是完整剪辑决策语言；
 - 音频库尚未实现响度、BPM、波形、版权信息和向量检索；

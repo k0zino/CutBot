@@ -661,9 +661,9 @@ python3 scripts/verify-demo.py --cutecube
 
 ### 11.3 当前测试结果
 
-- 默认构建：25 项测试通过；
-- `provider-bedrock` 构建：26 项测试通过；
-- GitHub Actions CI：通过；
+- 默认构建：34 项测试通过；
+- `provider-bedrock` 构建：35 项测试通过；
+- GitHub Actions 执行默认和 Bedrock 单测；本机 Whisper 与原生引擎另做真实验收；
 - Provider 测试使用本地 Mock，不产生真实付费调用。
 
 ---
@@ -678,6 +678,7 @@ python3 scripts/verify-demo.py --cutecube
 - CuteCube MCP 动效搜索与渲染；
 - 三种风格预设；
 - 用户音频库；
+- 本机 Whisper 字幕转写、复听、人工修订和 SRT 导出，不修改原生工程；
 - 37 个 Provider 配置、8 类协议；
 - 直接模型 API 调用；
 - Codex / Claude Code stdio MCP；
@@ -686,7 +687,7 @@ python3 scripts/verify-demo.py --cutecube
 ### 尚未实现
 
 - 模型输出自动转为 `EditOps` 并执行；
-- ASR、词级时间戳、镜头分段、语义检索；
+- 字幕词级时间戳、说话人分离、镜头分段、语义检索；
 - 自动粗剪、局部修复、模型 QA；
 - 真实 Provider 账户的全量 smoke test；
 - 流式生成；
@@ -709,6 +710,7 @@ CutBot/
 │   ├── store.rs           数据目录锁、JSON 清单、追加 JSONL 日志
 │   ├── config.rs          引擎路径、CuteCube 配置、健康检查
 │   ├── presets.rs         内置风格模板加载
+│   ├── subtitles.rs       本机字幕审阅、原始听写、revision 与 SRT 导出
 │   ├── adapters/
 │   │   ├── filmcraft.rs
 │   │   ├── effectcraft.rs

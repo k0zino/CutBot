@@ -12,6 +12,8 @@ pub struct Config {
     pub filmcraft_desktop: Option<PathBuf>,
     pub effectcraft_cli: Option<PathBuf>,
     pub effectcraft_desktop: Option<PathBuf>,
+    pub whisper_cli: Option<PathBuf>,
+    pub whisper_model: Option<PathBuf>,
     pub cutecube: Option<CuteCubeConfig>,
 }
 
@@ -118,8 +120,11 @@ impl Config {
             &["effectcraft"],
             &[root.join(".runtime/effectcraft/bin/effectcraft")],
         );
+        let whisper_cli = executable("CUTBOT_WHISPER_CLI", &["whisper-cli", "whisper-cli.exe"], &[]);
+        let whisper_model = env::var_os("CUTBOT_WHISPER_MODEL").map(PathBuf::from);
         let cutecube = CuteCubeConfig::from_env(&root);
-        Ok(Self { root, data_dir, ffmpeg, ffprobe, filmcraft_cli, filmcraft_desktop, effectcraft_cli, effectcraft_desktop, cutecube })
+        Ok(Self { root, data_dir, ffmpeg, ffprobe, filmcraft_cli, filmcraft_desktop, effectcraft_cli,
+            effectcraft_desktop, whisper_cli, whisper_model, cutecube })
     }
 
     pub fn health(&self) -> Health {

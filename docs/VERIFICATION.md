@@ -17,11 +17,13 @@ python3 scripts/verify-demo.py --cutecube
 cargo build --locked
 python3 scripts/verify-motion.py --cutecube
 python3 scripts/verify-filmcraft-live.py
+# 配置本机 Whisper 后（FFmpeg 测试素材需要 Flite）
+python3 scripts/verify-subtitles.py
 ```
 
 本轮结果：
 
-- 默认构建 `31 passed`：18 项 Provider/公共模块测试 + 13 项剪辑、MCP、HTTP、动效策略和提示词库测试；启用 `provider-bedrock` 时 `32 passed`；
+- 默认构建 `34 passed`：18 项 Provider/公共模块测试 + 16 项剪辑、MCP、HTTP、动效策略、提示词库和字幕测试；启用 `provider-bedrock` 时 `35 passed`；
 - `minecraft-fast`：180 帧、30fps、5 个 clips；加入 CuteCube 后 6 个 clips；
 - `clean-explainer`：180 帧、30fps、5 个 clips；
 - `cinematic`：144 帧、24fps、5 个 clips；
@@ -98,6 +100,13 @@ content-length: 1024
 - `verify-motion.py --cutecube` 在隔离的 CuteCube 服务上读到 #34 三件默认资源；拒绝被篡改的确认方案，真实渲染后验证原生 `V3 / 3 秒 / 74 帧` 和 180 帧成片；素材存入自己的工程。九宫格匹配超出槽位，改用 `CutBot Highlight`；脚本用 EffectCraft 修改文字后读回、同步并保留旧 MOV。无 `--cutecube` 时可验证目录不可用仍有可编辑提示。
 - `verify-filmcraft-live.py` 在 Linux 桌面上启动 FilmCraft `0.20.1`：核对真实 Program 像素、双向播放位置、帧对齐、原生选区、未保存变更、只保存副本、旧 revision 拒绝和 Save As 断开。关闭 CutBot core 后原生编辑器仍响应。测试中的连续 HTTP 取帧 4 张约 1.15 秒；工作台特意节流，这不是视频流。本机 Snap 的音频输出未通过校验（原生进程报告无可用输出设备），镜像本身不传音。
 - 打包版工作台实测在会话镜像中用进度条和协作标记定位，随后在 FilmCraft 停用片头，画面和轨道都变更且显示「未保存」；切到其他工程使用其 MP4，另存为后回退 MP4，不推进注册工程 revision。
+
+## 本机字幕验收
+
+- FilmCraft Snap `0.20.1` 能列出 `transcript.generate`；在隔离媒体上执行返回 `built without the whisper feature`，因此没有使用它冒充成功的转写。
+- `verify-subtitles.py` 用真实 whisper.cpp `v1.8.3` 和多语种 `ggml-base-q5_1` 识别带背景音、数字和专名的合成语音 MP4。模型把 “twelve” 听成了 “well”；保存人工修订后，原始听写仍相同，FFprobe 独立解析导出的 SRT，各段开始时间与时长对应已保存的 revision。
+- 验证延迟开始的 MP4 音轨没有丢失前置时间、WAV Range、错误媒体和超长拒绝、旧 revision 冲突、关闭重开及未装模型时继续编辑；源文件未变，未发布额外剪辑工程。
+- Linux 沙箱桌面包装版使用公开中文语音实测：选第二句点听，播放器到指定结束位置停下；改字、保留原始繁体听写，通过原生下载保存 SRT，重载后仍可审阅。未发起外部请求或 Provider 调用；320–1380px 无整页横向溢出。另修复了 whisper.cpp JSON-full 的中文 token 偶发非完整 UTF-8 导致整次转写报错，并留单测。
 
 ## 修复过的真实问题
 

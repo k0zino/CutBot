@@ -34,6 +34,7 @@
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
     <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V4h14v3m-7-3v16m-4 0h8"/></symbol>
+    <symbol id="i-subtitles" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M6 11h4m3 0h5M6 15h7m3 0h2"/></symbol>
   </svg>
 
   <div class="shell">
@@ -45,6 +46,7 @@
         </div>
         <nav class="navigation" aria-label="页面">
           <a data-page="studio" href="#studio" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg>工作台</a>
+          <a data-page="subtitles" href="#subtitles"><svg class="icon" aria-hidden="true"><use href="#i-subtitles"/></svg>字幕</a>
           <a data-page="library" href="#library"><svg class="icon" aria-hidden="true"><use href="#i-library"/></svg>素材库</a>
           <a data-page="prompts" href="#prompts"><svg class="icon" aria-hidden="true"><use href="#i-text"/></svg>提示词</a>
         </nav>
@@ -165,6 +167,58 @@
             <span id="libraryCount" class="muted">0 项</span>
           </div>
           <section id="libraryList" class="boxed-list library-list" aria-label="本机音频"></section>
+        </section>
+
+        <section id="subtitlesPage" aria-labelledby="subtitlesTitle" hidden>
+          <header class="page-heading">
+            <h1 id="subtitlesTitle">字幕审阅</h1>
+            <button type="button" id="reloadSubtitles" class="tool" aria-label="重新读取本机字幕" title="重新读取本机字幕"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+          </header>
+          <form id="transcribeForm" class="boxed-list subtitle-import" aria-describedby="subtitleEngine">
+            <p id="subtitleEngine" class="hint">正在读取本机转写配置…</p>
+            <div class="subtitle-inputs">
+              <label>本地音频或视频<input id="subtitleFile" type="file" accept="audio/*,video/*,.wav,.mp3,.flac,.m4a,.ogg,.mp4,.mov,.mkv,.webm" required disabled></label>
+              <label>原声语言<select id="subtitleLanguage" disabled><option value="auto">自动识别</option><option value="zh">中文</option><option value="en">英语</option><option value="ja">日语</option><option value="ko">韩语</option><option value="es">西班牙语</option><option value="fr">法语</option><option value="de">德语</option></select></label>
+              <button type="submit" id="transcribe" class="button primary" disabled>开始本机转写</button>
+            </div>
+            <p class="hint">只取第一条音轨，不超过 5 分钟、64 MiB。听审音轨和字幕留在本机，不修改源文件或剪辑工程。</p>
+          </form>
+          <p id="subtitleStatus" class="notice" role="status" hidden></p>
+          <section id="subtitleReview" class="subtitle-review" aria-label="听审与修正" hidden>
+            <div class="subtitle-review-bar">
+              <label>本机记录<select id="subtitleSelect" aria-label="选择字幕审阅记录"></select></label>
+              <button type="button" id="deleteSubtitleReview" class="tool" aria-label="删除这份字幕审阅" title="删除这份字幕审阅"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
+              <a id="downloadSubtitles" class="button secondary" download><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载 SRT</a>
+            </div>
+            <div class="subtitle-listen"><audio id="subtitleAudio" controls preload="metadata" aria-label="听审音轨"></audio><p id="subtitleMeta" class="hint"></p></div>
+            <div class="subtitle-workbench boxed-list">
+              <section class="subtitle-index" aria-label="按时间排列的字幕">
+                <header class="surface-header"><h2 id="subtitleCount">字幕段</h2><label class="check-label"><input id="subtitleFlagsOnly" type="checkbox">只看待复核</label></header>
+                <div id="subtitleCueList" class="subtitle-cues"></div>
+                <details id="subtitleGaps" class="subtitle-gaps" hidden>
+                  <summary id="subtitleGapCount">未覆盖的声音</summary>
+                  <p class="hint">原始转写未覆盖这些较响的区间，可能只是背景声。</p>
+                  <div id="subtitleGapList" class="subtitle-cues"></div>
+                </details>
+              </section>
+              <section class="subtitle-editor" aria-labelledby="subtitleEditorTitle">
+                <header class="surface-header"><h2 id="subtitleEditorTitle">修正字幕</h2><button type="button" id="addSubtitleCue" class="button compact secondary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>补一句</button></header>
+                <form id="subtitleCueForm" class="stack" hidden>
+                  <div class="field-row"><label>开始（秒）<input id="subtitleStart" inputmode="decimal" required></label><label>结束（秒）<input id="subtitleEnd" inputmode="decimal" required></label></div>
+                  <label>字幕正文<textarea id="subtitleText" rows="3" maxlength="1000" required></textarea></label>
+                  <div id="subtitleOriginal" class="subtitle-original" hidden><h3>原始听写</h3><p id="subtitleRawText"></p></div>
+                  <label class="check-label"><input id="subtitleChecked" type="checkbox">已经听审</label>
+                  <div class="form-actions">
+                    <button type="button" id="removeSubtitleCue" class="button text-button" title="只移除字幕段；仍保留听写原文">移除此段</button>
+                    <button type="button" id="listenSubtitleCue" class="button secondary"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>试听此段</button>
+                    <button type="submit" id="saveSubtitleCue" class="button primary">保存本段</button>
+                  </div>
+                </form>
+                <p id="subtitleEditorEmpty" class="empty-line">从左侧选一段，也可以在播放位置补写。</p>
+              </section>
+            </div>
+            <details class="subtitle-all-raw"><summary>全部原始听写</summary><pre id="subtitleRawList"></pre></details>
+          </section>
         </section>
 
         <section id="promptsPage" aria-label="提示词库" hidden>

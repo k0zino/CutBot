@@ -298,6 +298,42 @@ input::file-selector-button { padding: 4px 8px; margin-right: 8px; border: 0; bo
 .audio-label p { margin-top: 2px; color: var(--dim); font-size: 11px; overflow-wrap: anywhere; }
 .audio-item audio { width: 100%; height: 30px; }
 .tool.remove-audio:hover:not(:disabled) { color: var(--danger); }
+/* Subtitle review is a local sidecar, not an editable FilmCraft track. */
+#subtitlesPage { max-width: 1010px; }
+.subtitle-import { display: grid; gap: 9px; padding: 13px; margin-bottom: 12px; }
+.subtitle-inputs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(100px, .34fr) auto; align-items: end; gap: 9px; }
+.subtitle-inputs .button { min-height: 37px; }
+.subtitle-review { display: grid; gap: 12px; }
+.subtitle-review-bar { display: flex; align-items: end; gap: 7px; }
+.subtitle-review-bar label { flex: 1; max-width: 360px; }
+.subtitle-review-bar select { text-overflow: ellipsis; }
+.subtitle-review-bar a { margin-left: auto; }
+.subtitle-review-bar a[aria-disabled=true] { opacity: .45; cursor: default; }
+.subtitle-listen { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.subtitle-listen audio { width: min(100%, 410px); height: 34px; }
+.subtitle-workbench { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1fr); }
+.subtitle-index { min-width: 0; border-right: 1px solid var(--hairline); padding-bottom: 5px; border-radius: 12px 0 0 12px; background: var(--widget); }
+.subtitle-workbench .surface-header { min-height: 39px; border-color: var(--hairline); }
+.check-label { display: inline-flex; align-items: center; gap: 5px; }
+.check-label input { margin: 0; }
+.subtitle-cues { display: grid; gap: 2px; overflow: auto; max-height: min(48dvh, 402px); padding: 5px; }
+.subtitle-row { display: flex; flex-wrap: wrap; align-items: start; gap: 3px 9px; min-height: 31px; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; text-align: start; font-size: 12px; }
+.subtitle-row:hover { background: var(--hover); }
+.subtitle-row[aria-current] { background: var(--selected); }
+.subtitle-row:focus-visible { outline-offset: -2px; }
+.subtitle-row span { flex: 1; min-width: 60%; overflow-wrap: anywhere; }
+.subtitle-row small { flex-basis: 100%; font-size: 11px; }
+.subtitle-flag { color: light-dark(#7f530c, #e5be82); }
+.subtitle-gaps { padding: 8px 12px 3px; border-top: 1px solid var(--hairline); }
+.subtitle-gaps .hint { margin-top: 5px; }
+.subtitle-gaps .subtitle-cues { max-height: 135px; }
+.subtitle-gaps .icon { width: 13px; height: 13px; }
+.subtitle-editor { min-width: 0; }
+.subtitle-editor form { padding: 13px; }
+.subtitle-original { padding: 7px 9px; border-left: 2px solid var(--line); color: var(--muted); font-size: 12px; }
+.subtitle-original h3 { margin-bottom: 4px; font-size: 11px; }
+.subtitle-original p, .subtitle-all-raw pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.subtitle-all-raw pre { max-height: 200px; overflow: auto; padding: 9px; background: var(--inset); color: var(--muted); font-size: 12px; }
 #settingsPage { max-width: 726px; }
 .settings-section + .settings-section { margin-top: 22px; }
 .settings-section h2 { margin-bottom: 7px; font-size: 14px; font-weight: 750; }
@@ -376,6 +412,7 @@ summary.settings-row:hover { background: var(--hover); }
 }
 @media (min-width: 631px) and (max-width: 840px) {
   .brand strong { display: none; }
+  .navigation a { padding-inline: 8px; }
 }
 @media (max-width: 740px) {
   .shell { min-height: 100dvh; height: auto; grid-template-rows: auto 1fr; }
@@ -414,7 +451,13 @@ summary.settings-row:hover { background: var(--hover); }
   .timecode { font-size: 11px; }
   .view-tabs button { padding-inline: 8px; }
   .view-tabs button span { margin-left: 1px; }
-  .composition, .prompt-workbench { grid-template-columns: minmax(0, 1fr); }
+  .composition, .prompt-workbench, .subtitle-workbench { grid-template-columns: minmax(0, 1fr); }
+  .subtitle-index { border-right: 0; border-bottom: 1px solid var(--hairline); border-radius: 12px 12px 0 0; }
+  .subtitle-cues { max-height: 170px; }
+  .subtitle-inputs { grid-template-columns: minmax(0, 1fr) auto; }
+  .subtitle-inputs label:first-child { grid-column: 1/-1; }
+  .subtitle-review-bar { flex-wrap: wrap; }
+  .subtitle-review-bar label { min-width: 45%; }
   .prompt-index { border-right: 0; border-bottom: 1px solid var(--hairline); border-radius: 12px 12px 0 0; }
   .prompt-list { max-height: 136px; }
   .audio-item { grid-template-columns: minmax(0, 1fr) 30px; gap: 5px; }

@@ -35,6 +35,10 @@ CutBot 应该是**剪辑意图与执行的控制面**，不是第四个画面引
 
 工作台轮询只读取当前工程已提交 revision，不会调用模型。片头写入基于 revision 与原文字比较，由 EffectCraft CLI 保存到临时 `.ecproj`，读回验证后重渲并验收，最后发布原生文件和新 revision。失败会尝试恢复先前媒体；这不是跨文件崩溃事务。提示词是本机独立资料库，读写不改变任何工程 revision，更新和删除需要提示词自己的 revision。
 
+### 2.2 独立字幕审阅
+
+`src/adapters/whisper.rs` 把明确导入的文件用 FFmpeg 提取为 16 kHz 单声道，并调用已配置的本机 `whisper-cli`。`src/subtitles.rs` 保留模型原始句段，另存毫秒对齐的整数 ticks 与人工修订。它有独立的字幕文档 ID/revision 和转写锁，不进入项目操作日志，也不调用 Provider。音轨及审阅结果同时发布；SRT 只按指定已保存 revision 导出，无法覆盖任何原生工程。见 [字幕审阅](SUBTITLES.md)。
+
 ## 3. 时间与操作模型
 
 CutBot 与两个引擎使用同一整数时间基：

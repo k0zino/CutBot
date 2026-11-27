@@ -1,7 +1,8 @@
 import { drawLayers, drawTimeline } from './native-view.js';
+import { mountSubtitles } from './subtitles.js';
 
 const $ = selector => document.querySelector(selector);
-const pages = ['studio', 'library', 'prompts', 'settings'];
+const pages = ['studio', 'subtitles', 'library', 'prompts', 'settings'];
 const TICKS = 254016000000n;
 const renderKinds = new Set(['project.compile', 'timeline.render', 'effectcraft.sync', 'effectcraft.title.edit']);
 const state = { data: null, providers: null, preset: 'minecraft-fast', cube: null, busy: false, busyDialog: null, page: null };
@@ -147,6 +148,8 @@ async function loadProviders() {
   } catch (error) { notice('#settingsStatus', `无法读取 Provider：${error.message}`, true); }
 }
 
+const subtitles = mountSubtitles({ api, notice, confirmAction, element, button });
+
 function readPage() {
   const requested = location.hash.slice(1);
   const page = pages.includes(requested) ? requested : 'studio';
@@ -165,6 +168,8 @@ function readPage() {
     if (live.session) clearTimeout(live.session.timer);
   }
   if (page !== 'library') for (const audio of document.querySelectorAll('#libraryList audio')) audio.pause();
+  if (page === 'subtitles') subtitles.enter();
+  else subtitles.exit();
   if (page === 'prompts' && !promptBank.items) void loadPromptBank();
   $('.content').scrollTop = 0;
   window.scrollTo(0, 0);

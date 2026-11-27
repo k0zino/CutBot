@@ -19,6 +19,7 @@ impl Store {
     pub fn media_dir(&self) -> PathBuf { self.root.join("media") }
     pub fn uploads_dir(&self) -> PathBuf { self.root.join("uploads") }
     pub fn live_dir(&self) -> PathBuf { self.root.join(".filmcraft-live") }
+    pub fn subtitles_dir(&self) -> PathBuf { self.root.join("subtitles") }
     fn library_file(&self) -> PathBuf { self.root.join("library.json") }
     fn current_file(&self) -> PathBuf { self.root.join("current-project") }
 

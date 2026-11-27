@@ -8,6 +8,7 @@ mod motion;
 mod presets;
 mod prompts;
 mod store;
+mod subtitles;
 
 use std::{io::Write, sync::Arc};
 

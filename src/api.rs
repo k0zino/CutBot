@@ -3,7 +3,7 @@ use std::{future::Future, sync::Arc, time::Duration};
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{header, HeaderValue, Request, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Request, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -16,7 +16,7 @@ use tower_http::services::ServeFile;
 use uuid::Uuid;
 
 use cutbot_harness::providers::{ModelRequest, RunBudget};
-use crate::{adapters::filmcraft_live::{LiveError, TransportRequest}, app::AppState, domain::{Actor, AudioKind, Bootstrap, DemoRequest, MarkerRequest, ProjectTarget, StateError}, prompts::{self, PromptError}};
+use crate::{adapters::{filmcraft_live::{LiveError, TransportRequest}, whisper}, app::AppState, domain::{Actor, AudioKind, Bootstrap, DemoRequest, MarkerRequest, ProjectTarget, StateError}, prompts::{self, PromptError}, subtitles::{self, SubtitleError}};
 
 #[derive(Clone, Copy)]
 struct DesktopSurface(bool);
@@ -28,6 +28,7 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/", get(index))
         .route("/app.js", get(app_script))
         .route("/native-view.js", get(native_view_script))
+        .route("/subtitles.js", get(subtitles_script))
         .route("/styles.css", get(stylesheet))
         .route("/favicon.svg", get(favicon))
         .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
@@ -49,6 +50,10 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/api/library/{id}/media", get(audio))
         .route("/api/prompts", get(list_prompts).post(create_prompt).layer(DefaultBodyLimit::max(32 * 1024)))
         .route("/api/prompts/{id}", put(update_prompt).delete(delete_prompt).layer(DefaultBodyLimit::max(32 * 1024)))
+        .route("/api/subtitles", get(list_subtitles).post(transcribe).layer(DefaultBodyLimit::max(whisper::MAX_UPLOAD)))
+        .route("/api/subtitles/{id}", get(get_subtitles).put(save_subtitles).delete(delete_subtitles).layer(DefaultBodyLimit::max(2 * 1024 * 1024)))
+        .route("/api/subtitles/{id}/audio", get(subtitle_audio))
+        .route("/api/subtitles/{id}/srt", get(subtitle_srt))
         .route("/api/cutecube/health", get(check_cutecube))
         .route("/api/cutecube/animations", get(cutecube_animations));
     let desktop = desktop_key.is_some();
@@ -85,6 +90,9 @@ async fn app_script() -> impl IntoResponse {
 }
 async fn native_view_script() -> impl IntoResponse {
     javascript(include_str!("../web/native-view.js"))
+}
+async fn subtitles_script() -> impl IntoResponse {
+    javascript(include_str!("../web/subtitles.js"))
 }
 fn javascript(source: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], source)
@@ -379,6 +387,59 @@ async fn delete_prompt(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn list_subtitles(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({
+        "engine": whisper::status(&state.config), "reviews": subtitles::list(&state.store).await?,
+    }))))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TranscribeQuery { name: String, language: String }
+
+async fn transcribe(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<TranscribeQuery>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<impl IntoResponse, AppError> {
+    // Requires an explicit binary upload, not a form post or a caller-supplied path/URL.
+    if !headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("application/octet-stream")) {
+        return Ok(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
+    }
+    let review = subtitles::transcribe(&state.config, &state.store, query.name, &query.language, &body).await?;
+    Ok((StatusCode::CREATED, [(header::CACHE_CONTROL, "no-store")], Json(review)).into_response())
+}
+
+async fn get_subtitles(State(state): State<Arc<AppState>>, Path(id): Path<Uuid>) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(subtitles::get(&state.store, id).await?)))
+}
+
+async fn save_subtitles(State(state): State<Arc<AppState>>, Path(id): Path<Uuid>, Json(update): Json<subtitles::Update>) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(subtitles::save(&state.store, id, update).await?)))
+}
+
+async fn delete_subtitles(State(state): State<Arc<AppState>>, Path(id): Path<Uuid>, Json(request): Json<RevisionPrecondition>) -> Result<impl IntoResponse, AppError> {
+    subtitles::delete(&state.store, id, request.expected_revision).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn subtitle_audio(State(state): State<Arc<AppState>>, Path(id): Path<Uuid>, request: Request<Body>) -> Result<Response, AppError> {
+    let mut response = file_response(request, subtitles::audio(&state.store, id).await?).await?;
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn subtitle_srt(State(state): State<Arc<AppState>>, Path(id): Path<Uuid>, Query(request): Query<RevisionPrecondition>) -> Result<impl IntoResponse, AppError> {
+    let srt = subtitles::srt(&state.store, id, request.expected_revision).await?;
+    Ok(([
+        (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        (header::CONTENT_TYPE, HeaderValue::from_static("application/x-subrip; charset=utf-8")),
+        (header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("attachment; filename=\"cutbot-{id}.srt\"")).map_err(anyhow::Error::from)?),
+    ], srt))
+}
+
 async fn check_cutecube(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(state.check_cutecube().await)
 }
@@ -426,6 +487,23 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
                 PromptError::Conflict { current } => (StatusCode::CONFLICT, "prompt_conflict", Some(*current)),
                 PromptError::Invalid => (StatusCode::BAD_REQUEST, "prompt_invalid", None),
                 PromptError::Full => (StatusCode::CONFLICT, "prompt_full", None),
+            };
+            return Self { status, message, code: Some(code), current_revision };
+        }
+        if let Some(subtitle) = error.downcast_ref::<SubtitleError>() {
+            use SubtitleError::*;
+            let (status, code, current_revision) = match subtitle {
+                Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "asr_unconfigured", None),
+                InvalidSource => (StatusCode::BAD_REQUEST, "subtitle_source_invalid", None),
+                Busy => (StatusCode::CONFLICT, "subtitle_busy", None),
+                Full => (StatusCode::CONFLICT, "subtitle_full", None),
+                Missing => (StatusCode::NOT_FOUND, "subtitle_missing", None),
+                Conflict { current } => (StatusCode::CONFLICT, "subtitle_conflict", Some(*current)),
+                InvalidCue | Empty => (StatusCode::BAD_REQUEST, "subtitle_invalid", None),
+                Storage | Engine(whisper::Failure::Storage) => (StatusCode::INTERNAL_SERVER_ERROR, "subtitle_storage", None),
+                Engine(whisper::Failure::BadAudio | whisper::Failure::TooLong) => (StatusCode::UNPROCESSABLE_ENTITY, "subtitle_media", None),
+                Engine(whisper::Failure::Timeout) => (StatusCode::GATEWAY_TIMEOUT, "asr_timeout", None),
+                Engine(whisper::Failure::AsrFailed) => (StatusCode::BAD_GATEWAY, "asr_failed", None),
             };
             return Self { status, message, code: Some(code), current_revision };
         }
