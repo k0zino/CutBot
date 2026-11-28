@@ -4,7 +4,7 @@
 
 ## 自动发现
 
-在「偏好设置 → 引擎与工具」查看 CLI 版本和安装来源；也可运行 `cutbot-harness doctor`（开发版 `cargo run -- doctor`）。启动时分别找 CLI 和桌面程序，CLI 必须在短时限内正常返回本应用的 `--version`。这不代表所有命令、GPU 或工作区文件权限都已通过验收。桌面版只检查可执行文件，启动一次 PhotoCraft 不等于它已经打开了文档。
+在「偏好设置 → 引擎与工具」可打开 [FilmCraft 官网](https://www.getartcraft.com/apps/filmcraft)（Premiere Pro 的开源替代工具）和 [EffectCraft 官网](https://www.getartcraft.com/apps/effectcraft)（After Effects 的开源替代工具）。桌面版用系统浏览器打开官网，不在 CutBot 窗口内加载。这里也可查看 CLI 版本和安装来源，或运行 `cutbot-harness doctor`（开发版 `cargo run -- doctor`）。启动时分别找 CLI 和桌面程序，CLI 必须在短时限内正常返回本应用的 `--version`。这不代表所有命令、GPU 或工作区文件权限都已通过验收。桌面版只检查可执行文件，启动一次 PhotoCraft 不等于它已经打开了文档。
 
 | 平台 | 建议安装方式与查找位置 |
 | --- | --- |

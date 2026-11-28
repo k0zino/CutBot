@@ -1,8 +1,9 @@
-const { app, BrowserWindow, dialog, Menu, nativeTheme, session } = require('electron');
+const { app, BrowserWindow, dialog, Menu, nativeTheme, session, shell } = require('electron');
 const { randomUUID } = require('node:crypto');
 const { existsSync, mkdirSync } = require('node:fs');
 const path = require('node:path');
 const { SESSION_HEADER, startCore } = require('./core.cjs');
+const { engineDownloadHandler } = require('./engine-downloads.cjs');
 
 let window;
 let core;
@@ -76,7 +77,12 @@ async function createWindow({ origin, key }) {
       devTools: !app.isPackaged,
     },
   });
-  contents.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.webContents.setWindowOpenHandler(engineDownloadHandler(url => {
+    if (!allowed(contents.webContents.getURL())) return;
+    void shell.openExternal(url).catch(() => {
+      dialog.showErrorBox('无法打开官网', `请在系统浏览器访问 ${url}`);
+    });
+  }));
   const limitNavigation = event => { if (!allowed(event.url)) event.preventDefault(); };
   contents.webContents.on('will-frame-navigate', limitNavigation);
   contents.webContents.on('will-redirect', limitNavigation);

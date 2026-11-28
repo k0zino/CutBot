@@ -103,7 +103,8 @@ function updateControls() {
   $('#refreshSettings').disabled = locked;
   const required = [['filmcraft', 'FilmCraft CLI'], ['effectcraft', 'EffectCraft CLI'], ['ffmpeg', 'FFmpeg'], ['ffprobe', 'FFprobe']];
   const missing = state.data ? required.filter(([key]) => !state.data.health[key].available).map(([, name]) => name) : [];
-  notice('#composeRequirements', missing.length ? `生成样片需要 ${missing.join('、')}。安装后重开 CutBot，可在偏好设置检查。` : '');
+  $('#composeDependencies').hidden = !missing.length;
+  $('#composeRequirements').textContent = missing.length ? `生成样片需要 ${missing.join('、')}。安装后请重新打开 CutBot。` : '';
   $('#generate').disabled = locked || !state.preset || !!missing.length || (!!$('#motionScene').value && !motion.choice);
   $('#planMotion').disabled = locked || !state.data || !$('#motionScene').value;
   $('#generateModel').disabled = locked || !readyProviders().length;
@@ -1188,6 +1189,11 @@ $('#usePrompt').onclick = () => {
 for (const opener of document.querySelectorAll('[data-compose]')) opener.onclick = () => {
   notice('#composeStatus');
   $('#composeDialog').showModal();
+};
+$('#showEngineDownloads').onclick = () => {
+  $('#composeDialog').close();
+  goTo('settings');
+  $('#enginesHeading').focus();
 };
 for (const closer of document.querySelectorAll('[data-close]')) closer.onclick = () => $(`#${closer.dataset.close}`).close();
 for (const dialog of [$('#composeDialog'), $('#importDialog'), $('#markerDialog'), $('#coverDialog')]) dialog.addEventListener('cancel', event => {

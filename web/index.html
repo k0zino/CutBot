@@ -257,9 +257,21 @@
           </header>
           <p id="settingsStatus" class="notice" role="status" hidden></p>
           <section class="settings-section" aria-labelledby="enginesHeading">
-            <h2 id="enginesHeading">引擎与工具</h2>
+            <h2 id="enginesHeading" tabindex="-1">引擎与工具</h2>
+            <p class="hint engine-intro">推荐安装以下两款独立开源工具。它们不是 Adobe 官方版本，也不随 CutBot 打包。</p>
+            <div class="boxed-list" role="group" aria-label="推荐安装">
+              <div class="engine settings-row">
+                <div class="engine-copy"><strong>FilmCraft</strong><small>Premiere Pro（PR）的开源替代工具，用于多轨剪辑与成片导出。</small></div>
+                <a class="button compact secondary" href="https://www.getartcraft.com/apps/filmcraft" target="_blank" rel="noopener noreferrer" aria-label="打开 FilmCraft 官网下载页">官网下载</a>
+              </div>
+              <div class="engine settings-row">
+                <div class="engine-copy"><strong>EffectCraft</strong><small>After Effects（AE）的开源替代工具，用于动效与合成。</small></div>
+                <a class="button compact secondary" href="https://www.getartcraft.com/apps/effectcraft" target="_blank" rel="noopener noreferrer" aria-label="打开 EffectCraft 官网下载页">官网下载</a>
+              </div>
+            </div>
+            <p class="hint engine-note">生成样片需要两者的 CLI。可用 ArtCraft Launcher 或系统包管理器安装，macOS 的 CLI 需另装。安装或更新后请重新打开 CutBot。原生工程格式与 PR / AE 不同。</p>
+            <h3 class="engine-health-heading">本机检测</h3>
             <div id="health" class="boxed-list" aria-live="polite"></div>
-            <p class="hint engine-note">使用系统安装的引擎。可用 ArtCraft Launcher 或系统包管理器安装、更新；macOS 的 CLI 需另装。安装或更新后请重新打开 CutBot。</p>
           </section>
           <section class="settings-section" aria-labelledby="providersHeading">
             <h2 id="providersHeading">模型</h2>
@@ -326,7 +338,10 @@
     <header class="dialog-header"><div><h2 id="composeTitle">新建样片</h2><p>使用测试底片生成原生工程和 MP4，不调用模型。</p></div><button type="button" data-close="composeDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
     <form id="composeForm">
       <div class="dialog-body stack">
-        <p id="composeRequirements" class="notice" hidden></p>
+        <div id="composeDependencies" class="notice" hidden>
+          <p id="composeRequirements" role="status"></p>
+          <button type="button" id="showEngineDownloads" class="button compact secondary">查看安装推荐</button>
+        </div>
         <div class="field-row"><label>工程名称<input id="projectName" value="CutBot 剪辑样片" maxlength="120" required></label><label>片头文字<input id="projectTitle" value="CUTBOT" maxlength="160"></label></div>
         <section aria-labelledby="presetLabel"><h3 id="presetLabel">风格预设</h3><div id="presetList" class="presets"></div></section>
         <div class="field-row"><label>配乐<select id="musicSelect"></select></label><label>音效<select id="sfxSelect"></select></label></div>
