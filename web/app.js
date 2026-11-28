@@ -1,5 +1,6 @@
 import { drawLayers, drawTimeline } from './native-view.js';
 import { mountSubtitles } from './subtitles.js';
+import { mountCovers } from './covers.js';
 
 const $ = selector => document.querySelector(selector);
 const pages = ['studio', 'subtitles', 'library', 'prompts', 'settings'];
@@ -100,7 +101,10 @@ function updateControls() {
   for (const control of document.querySelectorAll('[data-lock], [data-compose]')) control.disabled = locked || !state.data;
   for (const tab of document.querySelectorAll('[data-native]')) tab.disabled = state.busy;
   $('#refreshSettings').disabled = locked;
-  $('#generate').disabled = locked || !state.preset || (!!$('#motionScene').value && !motion.choice);
+  const required = [['filmcraft', 'FilmCraft CLI'], ['effectcraft', 'EffectCraft CLI'], ['ffmpeg', 'FFmpeg'], ['ffprobe', 'FFprobe']];
+  const missing = state.data ? required.filter(([key]) => !state.data.health[key].available).map(([, name]) => name) : [];
+  notice('#composeRequirements', missing.length ? `生成样片需要 ${missing.join('、')}。安装后重开 CutBot，可在偏好设置检查。` : '');
+  $('#generate').disabled = locked || !state.preset || !!missing.length || (!!$('#motionScene').value && !motion.choice);
   $('#planMotion').disabled = locked || !state.data || !$('#motionScene').value;
   $('#generateModel').disabled = locked || !readyProviders().length;
   $('#showMarker').hidden = !!live.session || desk.engine !== 'filmcraft';
@@ -149,6 +153,7 @@ async function loadProviders() {
 }
 
 const subtitles = mountSubtitles({ api, notice, confirmAction, element, button });
+const covers = mountCovers({ api, post, work, notice, timecode, ticksPerSecond: Number(TICKS) });
 
 function readPage() {
   const requested = location.hash.slice(1);
@@ -880,21 +885,26 @@ const promptRequest = (path, method, data) => api(path, { method, headers: { 'Co
 function renderHealth() {
   const health = state.data.health;
   const cube = health.cutecube.configured ? state.cube || health.cutecube : health.cutecube;
-  const labels = { not_configured: '未配置', unchecked: '未检查连接', reachable: '已连通', unreachable: '未连通' };
+  const labels = { not_configured: '未配置', unchecked: '未检查连接', reachable: '已连通', unreachable: '未连通',
+    missing: '未找到 CLI', not_runnable: 'CLI 无法运行', flatpak_only: '仅 Flatpak' };
+  const sources = { override: '手动指定', path: 'PATH', native_install: '系统安装目录', snap: 'Snap', workspace: '工作区' };
   $('#health').replaceChildren(...[
     ['FilmCraft', '原生时间线', health.filmcraft],
     ['EffectCraft', '动效合成', health.effectcraft],
+    ['PhotoCraft', '图层封面', health.photocraft],
     ['FFmpeg', '媒体编解码', health.ffmpeg],
     ['FFprobe', '成片校验', health.ffprobe],
-    ['CuteCube', '动效模板', cube, labels[cube.status]],
-  ].map(([name, purpose, item, label]) => {
+    ['CuteCube', '动效模板', cube],
+  ].map(([name, purpose, item]) => {
     const row = element('div', 'engine settings-row');
     const copy = element('div', 'engine-copy');
-    copy.append(element('strong', '', name), element('small', '', purpose));
+    const install = item.available ? sources[item.source] : item.desktop_available ? '桌面版已找到' : null;
+    copy.append(element('strong', '', name), element('small', '', [purpose, install].filter(Boolean).join(' · ')));
     const status = element('span', 'engine-state');
-    const dot = item.available ? 'online' : item.status === 'unreachable' ? 'problem' : '';
-    status.append(element('i', `dot ${dot}`), label || (item.available ? '已找到' : '未配置'));
-    row.title = item.path || item.detail;
+    const dot = item.available ? 'online' : ['unreachable', 'not_runnable'].includes(item.status) ? 'problem' : '';
+    const label = item.version ? `CLI ${item.version}` : labels[item.status] || (item.available ? '已找到' : '未找到');
+    status.append(element('i', `dot ${dot}`), label);
+    row.title = [item.path, item.detail].filter(Boolean).join('\n');
     row.append(copy, status);
     if (name === 'CuteCube' && item.configured) row.append(button('检查连接', 'button compact secondary', () => work(async () => {
       notice('#settingsStatus', '正在检查 CuteCube MCP…');
@@ -1028,6 +1038,17 @@ seek.onchange = () => {
 seek.onpointercancel = () => { if (live.session) { live.session.scrub = null; updateTransport(); } };
 $('#muteVideo').onclick = () => { video.muted = !video.muted; };
 $('#fullVideo').onclick = () => (live.session ? program : video).requestFullscreen().catch(() => toast('无法进入全屏'));
+$('#showCovers').onclick = () => {
+  const project = state.data?.project;
+  if (project?.status !== 'ready') return;
+  video.pause();
+  const ticks = !live.session && !video.seeking && Number.isFinite(video.duration) && video.duration > 0 && !video.error
+    ? markerTicks(video.currentTime.toFixed(9)) : null;
+  covers.open({ projectId: project.id, projectName: project.name, revision: project.revision,
+    exportRevision: Number(video.dataset.exportRevision),
+    ticks: ticks === null ? null : Number(ticks < BigInt(project.duration_ticks) ? ticks : BigInt(project.duration_ticks)),
+    health: state.data.health.photocraft });
+};
 $('#liveSource').onclick = startLive;
 $('#exportSource').onclick = () => showExport();
 document.addEventListener('visibilitychange', () => { if (live.session) scheduleLive(live.session); });
@@ -1169,7 +1190,7 @@ for (const opener of document.querySelectorAll('[data-compose]')) opener.onclick
   $('#composeDialog').showModal();
 };
 for (const closer of document.querySelectorAll('[data-close]')) closer.onclick = () => $(`#${closer.dataset.close}`).close();
-for (const dialog of [$('#composeDialog'), $('#importDialog'), $('#markerDialog')]) dialog.addEventListener('cancel', event => {
+for (const dialog of [$('#composeDialog'), $('#importDialog'), $('#markerDialog'), $('#coverDialog')]) dialog.addEventListener('cancel', event => {
   if (state.busyDialog === dialog) event.preventDefault();
 });
 function renderMotionPlan() {

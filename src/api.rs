@@ -16,7 +16,11 @@ use tower_http::services::ServeFile;
 use uuid::Uuid;
 
 use cutbot_harness::providers::{ModelRequest, RunBudget};
-use crate::{adapters::{filmcraft_live::{LiveError, TransportRequest}, whisper}, app::AppState, domain::{Actor, AudioKind, Bootstrap, DemoRequest, MarkerRequest, ProjectTarget, StateError}, prompts::{self, PromptError}, subtitles::{self, SubtitleError}};
+use crate::{
+    adapters::{filmcraft_live::{LiveError, TransportRequest}, photocraft, whisper}, app::AppState,
+    covers::{self, CoverError}, domain::{Actor, AudioKind, Bootstrap, DemoRequest, MarkerRequest, ProjectTarget, StateError},
+    prompts::{self, PromptError}, subtitles::{self, SubtitleError},
+};
 
 #[derive(Clone, Copy)]
 struct DesktopSurface(bool);
@@ -29,6 +33,7 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/app.js", get(app_script))
         .route("/native-view.js", get(native_view_script))
         .route("/subtitles.js", get(subtitles_script))
+        .route("/covers.js", get(covers_script))
         .route("/styles.css", get(stylesheet))
         .route("/favicon.svg", get(favicon))
         .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
@@ -45,6 +50,10 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/api/projects/{project_id}/marker", post(add_marker))
         .route("/api/projects/{project_id}/open/{engine}", post(open_native))
         .route("/api/projects/{project_id}/artifact/{role}", get(artifact))
+        .route("/api/projects/{project_id}/covers", get(list_covers).post(create_cover).layer(DefaultBodyLimit::max(4096)))
+        .route("/api/projects/{project_id}/covers/{id}/open", post(open_cover).layer(DefaultBodyLimit::max(4096)))
+        .route("/api/projects/{project_id}/covers/{id}/export", post(export_cover).layer(DefaultBodyLimit::max(4096)))
+        .route("/api/projects/{project_id}/covers/{id}/file/{kind}", get(cover_file))
         .route("/api/library/upload", post(upload_audio))
         .route("/api/library/{id}", delete(delete_audio))
         .route("/api/library/{id}/media", get(audio))
@@ -94,6 +103,9 @@ async fn native_view_script() -> impl IntoResponse {
 async fn subtitles_script() -> impl IntoResponse {
     javascript(include_str!("../web/subtitles.js"))
 }
+async fn covers_script() -> impl IntoResponse {
+    javascript(include_str!("../web/covers.js"))
+}
 fn javascript(source: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], source)
 }
@@ -105,7 +117,7 @@ async fn favicon() -> impl IntoResponse {
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    Json(state.health())
+    ([(header::CACHE_CONTROL, "no-store")], Json(state.health()))
 }
 
 async fn providers(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -148,7 +160,7 @@ async fn bootstrap(
 ) -> Result<impl IntoResponse, AppError> {
     Ok(Json(BootstrapResponse {
         workspace: state.bootstrap(selection.project_id).await?,
-        live_filmcraft: desktop.0 && state.config.filmcraft_desktop.is_some(),
+        live_filmcraft: desktop.0 && state.config.filmcraft.desktop.is_some(),
     }))
 }
 
@@ -301,6 +313,49 @@ async fn artifact(
 ) -> Result<Response, AppError> {
     let path = state.artifact_path(project_id, &role).await?;
     file_response(request, path).await
+}
+
+async fn list_covers(State(state): State<Arc<AppState>>, Path(project_id): Path<Uuid>) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(covers::list(&state.store, project_id).await?)))
+}
+
+async fn create_cover(
+    State(state): State<Arc<AppState>>,
+    Extension(writes): Extension<Arc<Semaphore>>,
+    Path(project_id): Path<Uuid>,
+    Json(request): Json<covers::Create>,
+) -> Result<impl IntoResponse, AppError> {
+    let cover = complete_write(writes, async move { covers::create(&state, project_id, request).await }).await?;
+    Ok((StatusCode::CREATED, [(header::CACHE_CONTROL, "no-store")], Json(cover)))
+}
+
+async fn open_cover(
+    State(state): State<Arc<AppState>>, Path((project_id, id)): Path<(Uuid, Uuid)>, Json(()): Json<()>,
+) -> Result<impl IntoResponse, AppError> {
+    covers::open(&state, project_id, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn export_cover(
+    State(state): State<Arc<AppState>>, Extension(writes): Extension<Arc<Semaphore>>,
+    Path((project_id, id)): Path<(Uuid, Uuid)>, Json(request): Json<RevisionPrecondition>,
+) -> Result<impl IntoResponse, AppError> {
+    let cover = complete_write(writes, async move { covers::export(&state, project_id, id, request.expected_revision).await }).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(cover)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CoverFile { revision: Option<u64> }
+
+async fn cover_file(
+    State(state): State<Arc<AppState>>, Path((project_id, id, kind)): Path<(Uuid, Uuid, String)>,
+    Query(query): Query<CoverFile>, request: Request<Body>,
+) -> Result<Response, AppError> {
+    let path = covers::file(&state.store, project_id, id, &kind, query.revision).await?;
+    let mut response = file_response(request, path).await?;
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 // Track a detached write even if the requester disconnects. Desktop shutdown drains this permit.
@@ -504,6 +559,18 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
                 Engine(whisper::Failure::BadAudio | whisper::Failure::TooLong) => (StatusCode::UNPROCESSABLE_ENTITY, "subtitle_media", None),
                 Engine(whisper::Failure::Timeout) => (StatusCode::GATEWAY_TIMEOUT, "asr_timeout", None),
                 Engine(whisper::Failure::AsrFailed) => (StatusCode::BAD_GATEWAY, "asr_failed", None),
+            };
+            return Self { status, message, code: Some(code), current_revision };
+        }
+        if let Some(cover) = error.downcast_ref::<CoverError>() {
+            use CoverError::*;
+            let (status, code, current_revision) = match cover {
+                InvalidTitle | Engine(photocraft::Failure::Position) => (StatusCode::BAD_REQUEST, "cover_invalid", None),
+                Missing => (StatusCode::NOT_FOUND, "cover_missing", None),
+                Conflict { current } => (StatusCode::CONFLICT, "cover_conflict", Some(*current)),
+                Desktop | Engine(photocraft::Failure::Unavailable) => (StatusCode::SERVICE_UNAVAILABLE, "cover_unavailable", None),
+                Storage => (StatusCode::INTERNAL_SERVER_ERROR, "cover_storage", None),
+                Engine(_) => (StatusCode::UNPROCESSABLE_ENTITY, "cover_unverified", None),
             };
             return Self { status, message, code: Some(code), current_revision };
         }

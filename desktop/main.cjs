@@ -1,6 +1,6 @@
 const { app, BrowserWindow, dialog, Menu, nativeTheme, session } = require('electron');
 const { randomUUID } = require('node:crypto');
-const { mkdirSync } = require('node:fs');
+const { existsSync, mkdirSync } = require('node:fs');
 const path = require('node:path');
 const { SESSION_HEADER, startCore } = require('./core.cjs');
 
@@ -17,7 +17,12 @@ if (profile) {
 }
 
 function workspacePaths() {
-  const workspace = path.resolve(process.env.CUTBOT_ROOT || (app.isPackaged ? path.join(app.getPath('userData'), 'workspace') : repo));
+  const previous = path.join(app.getPath('userData'), 'workspace');
+  // Fresh Linux installs need a non-hidden home path that native Snap engines can see.
+  // Never relocate an existing workspace: native documents may reference absolute paths.
+  const packaged = process.platform === 'linux' && !profile && !existsSync(previous)
+    ? path.join(app.getPath('home'), 'CutBot', 'workspace') : previous;
+  const workspace = path.resolve(process.env.CUTBOT_ROOT || (app.isPackaged ? packaged : repo));
   const dataDir = path.resolve(process.env.CUTBOT_DATA_DIR || path.join(workspace, 'data'));
   const binaryName = process.platform === 'win32' ? 'cutbot-harness.exe' : 'cutbot-harness';
   const binary = app.isPackaged ? path.join(process.resourcesPath, binaryName) : path.join(repo, 'target', 'debug', binaryName);

@@ -2,16 +2,17 @@ use std::{env, path::{Path, PathBuf}};
 
 use serde::Serialize;
 
+use crate::engines::{self, CraftHealth, InstalledCraft, Locations};
+
 #[derive(Clone)]
 pub struct Config {
     pub root: PathBuf,
     pub data_dir: PathBuf,
     pub ffmpeg: PathBuf,
     pub ffprobe: PathBuf,
-    pub filmcraft_cli: Option<PathBuf>,
-    pub filmcraft_desktop: Option<PathBuf>,
-    pub effectcraft_cli: Option<PathBuf>,
-    pub effectcraft_desktop: Option<PathBuf>,
+    pub filmcraft: InstalledCraft,
+    pub effectcraft: InstalledCraft,
+    pub photocraft: InstalledCraft,
     pub whisper_cli: Option<PathBuf>,
     pub whisper_model: Option<PathBuf>,
     pub cutecube: Option<CuteCubeConfig>,
@@ -95,80 +96,50 @@ pub struct Health {
     pub core: String,
     pub ffmpeg: AdapterHealth,
     pub ffprobe: AdapterHealth,
-    pub filmcraft: AdapterHealth,
-    pub effectcraft: AdapterHealth,
+    pub filmcraft: CraftHealth,
+    pub effectcraft: CraftHealth,
+    pub photocraft: CraftHealth,
     pub cutecube: CuteCubeHealth,
 }
 
 impl Config {
-    pub fn from_env() -> anyhow::Result<Self> {
+    pub async fn from_env() -> anyhow::Result<Self> {
         let root = env::var_os("CUTBOT_ROOT").map(PathBuf::from)
             .unwrap_or(env::current_dir()?).canonicalize()?;
         let data_dir = env::var_os("CUTBOT_DATA_DIR").map(PathBuf::from)
             .unwrap_or_else(|| root.join("data"));
-        let ffmpeg = executable("FFMPEG", &["ffmpeg"], &[]).unwrap_or_else(|| PathBuf::from("ffmpeg"));
-        let ffprobe = executable("FFPROBE", &["ffprobe"], &[]).unwrap_or_else(|| PathBuf::from("ffprobe"));
-        let filmcraft_cli = executable("FILMCRAFT_CLI", &["filmcraft-cli", "filmcraft.cli"], &[]);
-        let filmcraft_desktop = executable("FILMCRAFT_DESKTOP", &["filmcraft"], &[]);
-        let effectcraft_cli = executable(
-            "EFFECTCRAFT_CLI",
-            &["effectcraft-cli"],
-            &[root.join(".runtime/effectcraft/bin/effectcraft-cli")],
+        let locations = Locations::from_env();
+        let ffmpeg = locations.executable("FFMPEG", "ffmpeg").unwrap_or_else(|| PathBuf::from("ffmpeg"));
+        let ffprobe = locations.executable("FFPROBE", "ffprobe").unwrap_or_else(|| PathBuf::from("ffprobe"));
+        let whisper_cli = locations.executable("CUTBOT_WHISPER_CLI", "whisper-cli");
+        let (filmcraft, effectcraft, photocraft) = tokio::join!(
+            engines::discover(&root, &locations, engines::FILM),
+            engines::discover(&root, &locations, engines::EFFECT),
+            engines::discover(&root, &locations, engines::PHOTO),
         );
-        let effectcraft_desktop = executable(
-            "EFFECTCRAFT_DESKTOP",
-            &["effectcraft"],
-            &[root.join(".runtime/effectcraft/bin/effectcraft")],
-        );
-        let whisper_cli = executable("CUTBOT_WHISPER_CLI", &["whisper-cli", "whisper-cli.exe"], &[]);
         let whisper_model = env::var_os("CUTBOT_WHISPER_MODEL").map(PathBuf::from);
         let cutecube = CuteCubeConfig::from_env(&root);
-        Ok(Self { root, data_dir, ffmpeg, ffprobe, filmcraft_cli, filmcraft_desktop, effectcraft_cli,
-            effectcraft_desktop, whisper_cli, whisper_model, cutecube })
+        Ok(Self { root, data_dir, ffmpeg, ffprobe, filmcraft, effectcraft, photocraft, whisper_cli, whisper_model, cutecube })
     }
 
     pub fn health(&self) -> Health {
         Health {
             core: format!("Rust {} · exact ticks · native projects", env!("CARGO_PKG_VERSION")),
-            ffmpeg: adapter_health(&Some(self.ffmpeg.clone()), "FFmpeg generates original demo media"),
-            ffprobe: adapter_health(&Some(self.ffprobe.clone()), "FFprobe verifies exported media"),
-            filmcraft: adapter_health(&self.filmcraft_cli, "timeline · .fcproj · CLI/MCP"),
-            effectcraft: adapter_health(&self.effectcraft_cli, "motion graphics · .ecproj · CLI/MCP"),
+            ffmpeg: adapter_health(&self.ffmpeg, "FFmpeg generates and extracts media"),
+            ffprobe: adapter_health(&self.ffprobe, "FFprobe verifies exported media"),
+            filmcraft: self.filmcraft.health.clone(),
+            effectcraft: self.effectcraft.health.clone(),
+            photocraft: self.photocraft.health.clone(),
             cutecube: if self.cutecube.is_some() { CuteCubeStatus::Unchecked } else { CuteCubeStatus::NotConfigured }.into(),
         }
     }
 
-    pub fn filmcraft_cli(&self) -> anyhow::Result<&Path> {
-        self.filmcraft_cli.as_deref().ok_or_else(|| anyhow::anyhow!("FilmCraft CLI not found; set FILMCRAFT_CLI"))
-    }
+    pub fn filmcraft_cli(&self) -> anyhow::Result<&Path> { self.filmcraft.cli() }
 
-    pub fn effectcraft_cli(&self) -> anyhow::Result<&Path> {
-        self.effectcraft_cli.as_deref().ok_or_else(|| anyhow::anyhow!("EffectCraft CLI not found; set EFFECTCRAFT_CLI"))
-    }
+    pub fn effectcraft_cli(&self) -> anyhow::Result<&Path> { self.effectcraft.cli() }
 }
 
-fn adapter_health(path: &Option<PathBuf>, detail: &str) -> AdapterHealth {
-    AdapterHealth { available: path.is_some(), path: path.clone(), detail: detail.into() }
-}
-
-fn executable(env_name: &str, candidates: &[&str], fallbacks: &[PathBuf]) -> Option<PathBuf> {
-    if let Some(configured) = env::var_os(env_name).map(PathBuf::from) {
-        return Some(configured);
-    }
-    for candidate in candidates {
-        if let Some(path) = which(candidate) {
-            return Some(path);
-        }
-    }
-    fallbacks.iter().find(|path| path.is_file()).cloned()
-}
-
-fn which(candidate: &str) -> Option<PathBuf> {
-    if candidate.contains('/') {
-        return Path::new(candidate).is_file().then(|| PathBuf::from(candidate));
-    }
-    env::var_os("PATH").into_iter()
-        .flat_map(|paths| env::split_paths(&paths).collect::<Vec<_>>())
-        .map(|folder| folder.join(candidate))
-        .find(|path| path.is_file())
+fn adapter_health(path: &Path, detail: &str) -> AdapterHealth {
+    let available = path.is_absolute() && engines::is_executable(path);
+    AdapterHealth { available, path: path.is_absolute().then(|| path.to_owned()), detail: detail.into() }
 }

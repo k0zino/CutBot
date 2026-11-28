@@ -111,7 +111,7 @@ impl LiveFilmCraft {
     pub async fn start(&self, config: &Config, store: &Store, target: ProjectTarget) -> anyhow::Result<LiveStatus> {
         let mut active = self.0.lock().await;
         clear_exited(&mut active)?;
-        let desktop = config.filmcraft_desktop.as_deref().ok_or(LiveError::Unavailable)?;
+        let desktop = config.filmcraft.desktop.as_deref().ok_or(LiveError::Unavailable)?;
         let id = Uuid::new_v4();
         let copy = {
             let guard = store.lock_reads().await?;

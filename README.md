@@ -4,6 +4,7 @@
 
 - **FilmCraft**：多轨时间线、音频、标记、预览和成片，原生工程 `.fcproj`；
 - **EffectCraft**：文字、关键帧、效果和透明动效，原生工程 `.ecproj`；
+- **PhotoCraft**：从成片取帧、排版和输出封面，原生文档 `.pcraft`；
 - **CuteCube**：通过本机 MCP 搜索模板并渲染透明动画素材；
 - **CutBot**：Brief、风格预设、用户音效/配乐库、精确时间、操作日志、同步和验收。
 
@@ -21,6 +22,7 @@
 - FilmCraft 审阅标记写入；
 - Electron 桌面端与浏览器共用无框架工作台，监视器、时间线和协作记录同屏；桌面端可镜像 FilmCraft 活动会话的原生 Program 面板；
 - 本机字幕审阅：本地 Whisper 转写、点听并修正文稿和时间、保留原始听写、导出 SRT；不写剪辑工程；
+- 已登记工程可从导出 MP4 取帧，在 PhotoCraft 修改独立图层，再回 CutBot 导出并检查 PNG；
 - 本机提示词库支持分类、搜索、保存、修改、删除和填入模型测试表单；操作本身不调用模型；
 - 工作台内可定位 FilmCraft 片段、写入审阅标记，以及修改受支持的 EffectCraft 片头文字并重渲；
 - 协作面板跟踪当前工程已提交的 revision，区分人工、系统和外部 Agent（MCP），显示标记位置和片头文字前后对比；
@@ -36,24 +38,16 @@
 
 - Rust 2024 工具链（至少 Rust 1.89，推荐当前 stable）；
 - FFmpeg / FFprobe（导出验收必需）；
-- FilmCraft 桌面或 CLI（本机验证版本 `0.20.1`）；
-- EffectCraft CLI（本机验证版本 `0.25.1`）；
-- 可选：CuteCube 源码或桌面版。
+- FilmCraft CLI（本机验证 `0.20.1`）、EffectCraft CLI（`0.25.1`）；桌面版用于手工编辑；
+- 可选：PhotoCraft CLI（`0.23.1`）及桌面版用于封面；CuteCube 用于动效模板。
+
+**通常不用填写引擎路径。** 启动时自动找 PATH、系统安装位置、Linux Snap 和工作区备用目录，并用 `--version` 检查三套 ArtCraft CLI。缺依赖时仍可在偏好设置查看状态。建议独立安装，用官方 ArtCraft Launcher 或原包管理器更新；macOS 的 CLI ZIP 需要另装。[安装位置、覆盖项与更新策略](docs/ENGINES.md)。
 
 安装固定版本的 EffectCraft 到本项目的忽略目录：
 
 ```bash
 cd /path/to/CutBot
 ./scripts/install-effectcraft.sh
-```
-
-FilmCraft 可用官方发行版；Snap 的 CLI 命令为 `filmcraft.cli`。若可执行文件不在标准位置：
-
-```bash
-export FILMCRAFT_CLI=/path/to/filmcraft-cli
-export FILMCRAFT_DESKTOP=/path/to/filmcraft
-export EFFECTCRAFT_CLI=/path/to/effectcraft-cli
-export EFFECTCRAFT_DESKTOP=/path/to/effectcraft
 ```
 
 ### 启动桌面版
@@ -73,7 +67,7 @@ Electron 打开独立窗口，自动启动 Rust 核心；不用另开浏览器�
 npm --prefix desktop run pack
 ```
 
-打包产物在 `target/desktop/CutBot-linux-x64/`（目录名称随平台和架构变化）。已有可信的官方 Electron ZIP 时，可设置 `ELECTRON_ZIP_DIR` 指向其所在目录，避免打包时重复下载。包内包含 Electron 和 Rust 核心，仍需单独安装 FFmpeg、FFprobe 和剪辑引擎。打包版默认使用用户目录下 `CutBot/workspace`；设置 `CUTBOT_ROOT` 可沿用现有工作区，`CUTBOT_DATA_DIR` 可单独指定数据目录。Linux 需要系统支持 Chromium 沙箱：若发行版限制用户命名空间，需从可信安装目录正确安装 Electron 的沙箱 helper，不要关闭沙箱。
+打包产物在 `target/desktop/CutBot-linux-x64/`（目录名称随平台和架构变化）。已有可信的官方 Electron ZIP 时，可设置 `ELECTRON_ZIP_DIR` 指向其所在目录，避免打包时重复下载。包内包含 Electron 和 Rust 核心，仍需单独安装 FFmpeg、FFprobe 和剪辑引擎。Linux 新装默认使用 `~/CutBot/workspace`，已存在的旧工作区不移动；其他平台按 Electron 用户数据目录。设置 `CUTBOT_ROOT` 可沿用指定工作区，`CUTBOT_DATA_DIR` 可单独指定数据目录。Linux 需要系统支持 Chromium 沙箱：若发行版限制用户命名空间，需从可信安装目录正确安装 Electron 的沙箱 helper，不要关闭沙箱。
 
 ### 启动浏览器版（可选）
 
@@ -83,6 +77,10 @@ cargo run -- serve --port 8787
 ```
 
 打开 <http://127.0.0.1:8787>。数据默认写入 `data/`。`target/`、`data/`、`.cache/` 和 `.runtime/` 均不进入版本控制。
+
+### 可选：制作视频封面
+
+在工作台的导出 MP4 停到想用的一帧，点监视器下的「封面」。填写标题后生成带独立底图、渐变和文字的 `.pcraft`。可在 PhotoCraft 加工或嵌入自己的素材，保存关闭后回 CutBot 点「更新 PNG」。不用模型，不改动原视频或时间线。[封面用法与 AI / 参考风格的后续设计](docs/COVERS.md)。
 
 ### 可选：配置本机字幕转写
 
@@ -180,6 +178,7 @@ effectcraft-commands.json    可复现的生成命令
 filmcraft-commands.jsonl
 filmcraft-gain.jsonl
 history/revision-*/          回同步前的媒体版本
+covers/<id>/                 可选 .pcraft、取帧记录及各版 PNG
 ```
 
 `.ecproj` 是可编辑动效源，`.fcproj` 是可编辑时间线源，透明 MOV 是两者之间的渲染边界。人在 EffectCraft 保存后点击“同步动效”，即可从保存的 `.ecproj` 重建 MOV 和**所选工程**的成片。新的 Demo 通过原生检查及 FFprobe 验收后才会默认打开。配乐与音效不会拉长预设；删除音频前会检查所有已登记工程的素材引用。

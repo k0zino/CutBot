@@ -35,6 +35,7 @@
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
     <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V4h14v3m-7-3v16m-4 0h8"/></symbol>
     <symbol id="i-subtitles" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M6 11h4m3 0h5M6 15h7m3 0h2"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m4 17 5-5 4 4 4-6 4 5"/><circle cx="8" cy="8.5" r="1"/></symbol>
   </svg>
 
   <div class="shell">
@@ -97,6 +98,7 @@
                 <button type="button" class="tool" id="muteVideo" aria-label="静音" title="静音"><svg class="icon"><use href="#i-volume"/></svg></button>
                 <button type="button" class="tool" id="fullVideo" aria-label="全屏" title="全屏"><svg class="icon"><use href="#i-fullscreen"/></svg></button>
                 <a id="downloadVideo" class="tool" download="final.mp4" aria-label="保存 MP4" title="保存 MP4"><svg class="icon"><use href="#i-download"/></svg></a>
+                <button type="button" class="tool" id="showCovers" data-lock aria-haspopup="dialog" aria-controls="coverDialog" aria-label="封面" title="从成片制作或查看封面"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg></button>
               </div>
               <p id="liveHint" class="monitor-note" hidden></p>
               <p id="monitorNotice" class="notice" role="status" hidden></p>
@@ -257,6 +259,7 @@
           <section class="settings-section" aria-labelledby="enginesHeading">
             <h2 id="enginesHeading">引擎与工具</h2>
             <div id="health" class="boxed-list" aria-live="polite"></div>
+            <p class="hint engine-note">使用系统安装的引擎。可用 ArtCraft Launcher 或系统包管理器安装、更新；macOS 的 CLI 需另装。安装或更新后请重新打开 CutBot。</p>
           </section>
           <section class="settings-section" aria-labelledby="providersHeading">
             <h2 id="providersHeading">模型</h2>
@@ -296,10 +299,34 @@
     </form>
   </dialog>
 
+  <dialog id="coverDialog" class="dialog compose-dialog" aria-labelledby="coverHeading">
+    <header class="dialog-header"><div><h2 id="coverHeading">视频封面</h2><p>PhotoCraft · 可编辑的 1280 × 720 文档</p></div><button type="button" data-close="coverDialog" class="tool" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <div class="dialog-body stack">
+      <p id="coverSource" class="hint"></p>
+      <form id="coverCreate" class="cover-controls">
+        <label>封面标题<input id="coverTitleText" maxlength="36" placeholder="1–18 个字符" required data-lock></label>
+        <button id="createCover" type="submit" class="button primary" data-lock>建立图层封面</button>
+      </form>
+      <p id="coverStatus" class="notice" role="status" hidden></p>
+      <section id="savedCovers" class="cover-saved stack" aria-label="已保存的封面" hidden>
+        <label>封面草稿<select id="coverSelect" data-lock></select></label>
+        <figure class="cover-preview"><img id="coverPreview" alt="最近验收的封面 PNG"><figcaption id="coverFacts" class="hint"></figcaption></figure>
+        <div class="cover-controls">
+          <button id="openCoverProject" type="button" class="button secondary" data-lock>在 PhotoCraft 编辑</button>
+          <button id="exportCover" type="button" class="button secondary" data-lock>更新 PNG</button>
+          <a id="downloadCoverProject" class="button text-button" download="cover.pcraft">下载 .pcraft</a>
+          <a id="downloadCover" class="button text-button" download="cover.png"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载 PNG</a>
+        </div>
+        <p class="hint">在 PhotoCraft 可替换底图、改文字或嵌入图片。保存并关闭文档后再更新 PNG；不会改动视频。</p>
+      </section>
+    </div>
+  </dialog>
+
   <dialog id="composeDialog" class="dialog compose-dialog" aria-labelledby="composeTitle">
     <header class="dialog-header"><div><h2 id="composeTitle">新建样片</h2><p>使用测试底片生成原生工程和 MP4，不调用模型。</p></div><button type="button" data-close="composeDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
     <form id="composeForm">
       <div class="dialog-body stack">
+        <p id="composeRequirements" class="notice" hidden></p>
         <div class="field-row"><label>工程名称<input id="projectName" value="CutBot 剪辑样片" maxlength="120" required></label><label>片头文字<input id="projectTitle" value="CUTBOT" maxlength="160"></label></div>
         <section aria-labelledby="presetLabel"><h3 id="presetLabel">风格预设</h3><div id="presetList" class="presets"></div></section>
         <div class="field-row"><label>配乐<select id="musicSelect"></select></label><label>音效<select id="sfxSelect"></select></label></div>

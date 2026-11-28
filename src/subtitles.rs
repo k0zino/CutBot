@@ -1,11 +1,11 @@
-use std::{collections::HashSet, fs::{File, TryLockError}, io::ErrorKind, path::{Path, PathBuf}};
+use std::{collections::HashSet, fs::TryLockError, io::ErrorKind, path::{Path, PathBuf}};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 use uuid::Uuid;
 
-use crate::{adapters::whisper::{self, LocalWhisper}, config::Config, domain::{Actor, TICKS_PER_SECOND}, store::{atomic_json, Store}};
+use crate::{adapters::whisper::{self, LocalWhisper}, config::Config, domain::{Actor, TICKS_PER_SECOND}, store::{atomic_json, FileLock, Store}};
 
 const MS: i64 = TICKS_PER_SECOND / 1000;
 const MAX_REVIEWS: usize = 32;
@@ -130,12 +130,12 @@ pub async fn audio(store: &Store, id: Uuid) -> Result<PathBuf, SubtitleError> {
     Ok(dir(store, id).join(AUDIO_FILE))
 }
 
-async fn lock(root: &Path, name: &str) -> Result<File, SubtitleError> {
+async fn lock(root: &Path, name: &str) -> Result<FileLock, SubtitleError> {
     fs::create_dir_all(root).await.map_err(|_| SubtitleError::Storage)?;
     let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
         .open(root.join(name)).await.map_err(|_| SubtitleError::Storage)?.into_std().await;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(FileLock(file)),
         Err(TryLockError::WouldBlock) => Err(SubtitleError::Busy),
         Err(_) => Err(SubtitleError::Storage),
     }

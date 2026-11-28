@@ -8,7 +8,7 @@ use uuid::Uuid;
 use cutbot_harness::providers::{ModelRequest, ModelResponse, ProviderRegistry, ProviderStatus, RunBudget};
 
 use crate::{
-    adapters::{cutecube::{CuteCubeClient, RenderedAnimation}, effectcraft, filmcraft::{self, FilmCraftInput, HighlightClip}, media::{self, DemoMedia, ExportSpec}},
+    adapters::{cutecube::{CuteCubeClient, RenderedAnimation}, effectcraft, filmcraft::{self, FilmCraftInput, HighlightClip}, media::{self, ExportSpec}},
     config::{Config, CuteCubeHealth, CuteCubeStatus, Health},
     adapters::filmcraft_live::LiveFilmCraft,
     domain::{Actor, Artifact, AudioItem, AudioKind, Bootstrap, DemoRequest, MarkerRequest, ProjectManifest, ProjectStatus, ProjectSummary, ProjectTarget, StateError, StylePreset},
@@ -20,7 +20,6 @@ pub struct AppState {
     pub config: Config,
     pub store: Store,
     presets: Vec<StylePreset>,
-    demo_media: DemoMedia,
     pub providers: Arc<ProviderRegistry>,
     pub live_filmcraft: LiveFilmCraft,
 }
@@ -48,7 +47,6 @@ impl AppState {
     pub async fn new(config: Config) -> anyhow::Result<Arc<Self>> {
         let store = Store::new(config.data_dir.clone());
         store.init().await?;
-        let demo_media = media::ensure_demo_media(&config, &store).await?;
         let providers = ProviderRegistry::load(&config.root).await?;
         let presets = presets::presets();
         for preset in &presets { preset.validate()?; }
@@ -56,7 +54,6 @@ impl AppState {
             config,
             store,
             presets,
-            demo_media,
             providers,
             live_filmcraft: LiveFilmCraft::default(),
         }))
@@ -171,12 +168,16 @@ impl AppState {
 
     pub async fn generate_demo(&self, request: DemoRequest) -> anyhow::Result<ProjectManifest> {
         self.validate_request(&request)?;
+        // A clean installation can reach Settings without FFmpeg or either editing engine.
+        self.config.filmcraft_cli()?;
+        self.config.effectcraft_cli()?;
+        let media = media::ensure_demo_media(&self.config, &self.store).await?;
         let _guard = self.store.lock_writes().await?;
         let preset = self.preset(&request.preset_id)?;
         if request.motion.is_some() { motion::check_slot(preset)?; }
         let library = self.store.library().await?;
-        let music = select_audio(&library, request.music_id, &self.demo_media.music)?;
-        let sfx = select_audio(&library, request.sfx_id, &self.demo_media.sfx)?;
+        let music = select_audio(&library, request.music_id, &media.music)?;
+        let sfx = select_audio(&library, request.sfx_id, &media.sfx)?;
 
         let cutecube = if let Some(motion::Selection { scene, choice: Choice::CuteCube { candidate } }) = &request.motion {
             let rendered = motion::render_confirmed(&self.config, preset, *scene, candidate).await?;
@@ -201,7 +202,7 @@ impl AppState {
 
         let mut manifest = self.store.create_project(&request, preset.duration_ticks()).await?;
         let project_dir = self.store.project_dir(manifest.id);
-        let compile = self.compile_project(&request, preset, &project_dir, music, sfx, cutecube.as_ref()).await;
+        let compile = self.compile_project(&request, preset, &project_dir, &media.source, music, sfx, cutecube.as_ref()).await;
         match compile {
             Ok((artifacts, filmcraft_project, effectcraft_project, receipt)) => {
                 manifest.artifacts = artifacts;
@@ -237,6 +238,7 @@ impl AppState {
         request: &DemoRequest,
         preset: &StylePreset,
         project_dir: &Path,
+        source: &Path,
         music: &AudioItem,
         sfx: &AudioItem,
         cutecube: Option<&(u32, RenderedAnimation)>,
@@ -272,7 +274,7 @@ impl AppState {
             project_dir,
             name: &request.name,
             preset,
-            source: &self.demo_media.source,
+            source,
             title_movie: &title.movie.path,
             music,
             sfx,
@@ -280,7 +282,7 @@ impl AppState {
         }).await?;
         let mut artifacts = vec![
             Artifact {
-                role: "source_video".into(), provider: "ffmpeg".into(), path: self.demo_media.source.clone(),
+                role: "source_video".into(), provider: "ffmpeg".into(), path: source.to_owned(),
                 metadata: [("license".into(), "original synthetic demo media".into())].into_iter().collect(),
             },
             title.movie,
@@ -495,8 +497,8 @@ impl AppState {
     pub async fn open_native(&self, project_id: Uuid, engine: &str) -> anyhow::Result<String> {
         let project = self.store.project(project_id).await?;
         let (desktop, artifact) = match engine {
-            "filmcraft" => (self.config.filmcraft_desktop.as_ref(), project.native.filmcraft.as_ref()),
-            "effectcraft" => (self.config.effectcraft_desktop.as_ref(), project.native.effectcraft.as_ref()),
+            "filmcraft" => (self.config.filmcraft.desktop.as_ref(), project.native.filmcraft.as_ref()),
+            "effectcraft" => (self.config.effectcraft.desktop.as_ref(), project.native.effectcraft.as_ref()),
             _ => anyhow::bail!("unknown engine"),
         };
         let desktop = desktop.ok_or_else(|| anyhow::anyhow!("{engine} desktop not found"))?;

@@ -15,6 +15,7 @@ python3 scripts/verify-mcp.py
 python3 scripts/verify-projects.py
 python3 scripts/verify-demo.py --cutecube
 cargo build --locked
+python3 scripts/verify-covers.py
 python3 scripts/verify-motion.py --cutecube
 python3 scripts/verify-filmcraft-live.py
 # 配置本机 Whisper 后（FFmpeg 测试素材需要 Flite）
@@ -23,7 +24,7 @@ python3 scripts/verify-subtitles.py
 
 本轮结果：
 
-- 默认构建 `34 passed`：18 项 Provider/公共模块测试 + 16 项剪辑、MCP、HTTP、动效策略、提示词库和字幕测试；启用 `provider-bedrock` 时 `35 passed`；
+- 默认构建 `40 passed`：18 项 Provider/公共模块测试 + 22 项剪辑、MCP、HTTP、引擎发现、封面、动效策略、提示词库和字幕测试；启用 `provider-bedrock` 时 `41 passed`（Linux）；
 - `minecraft-fast`：180 帧、30fps、5 个 clips；加入 CuteCube 后 6 个 clips；
 - `clean-explainer`：180 帧、30fps、5 个 clips；
 - `cinematic`：144 帧、24fps、5 个 clips；
@@ -58,7 +59,7 @@ sourceOut = 626572800000 ticks
 - 三个风格模板；
 - CuteCube 配置本身不亮绿灯；认证探测成功后显示已连通，服务停止后再次检查显示未连通；
 - 两份原生工程已按文件列出，可打开或下载；
-- 两个内置音频；
+- 首次生成样片后有两个内置音频；缺少 FFmpeg 时可正常打开偏好设置；
 - 历史工程切换，预览首图、下载、标记操作跟随所选工程；旧 revision 提示冲突；
 - 筛选音频库及切换审阅工程不重置已选配乐；
 - 空状态不会与预览同时显示；
@@ -101,6 +102,12 @@ content-length: 1024
 - `verify-filmcraft-live.py` 在 Linux 桌面上启动 FilmCraft `0.20.1`：核对真实 Program 像素、双向播放位置、帧对齐、原生选区、未保存变更、只保存副本、旧 revision 拒绝和 Save As 断开。关闭 CutBot core 后原生编辑器仍响应。测试中的连续 HTTP 取帧 4 张约 1.15 秒；工作台特意节流，这不是视频流。本机 Snap 的音频输出未通过校验（原生进程报告无可用输出设备），镜像本身不传音。
 - 打包版工作台实测在会话镜像中用进度条和协作标记定位，随后在 FilmCraft 停用片头，画面和轨道都变更且显示「未保存」；切到其他工程使用其 MP4，另存为后回退 MP4，不推进注册工程 revision。
 
+## 引擎发现与 PhotoCraft 封面
+
+- 不设置 `*_CLI` / `*_DESKTOP`，使用 `PATH=/usr/bin:/bin`：`doctor` 实跑 FilmCraft Snap `0.20.1`、EffectCraft 工作区 `0.25.1`、PhotoCraft Snap `0.23.1`；Linux 桌面偏好设置显示对应版本与来源。用隔离 HOME 验证新打包版创建 `~/CutBot/workspace`，并找到不在 `PATH` 上的 `~/.local/bin/effectcraft-cli`。测试了错误显式覆盖不会被忽略、无 FFmpeg 的新工作区仍可查询状态。macOS / Windows 的安装路径有查找实现，尚未跑真实安装验收。
+- `verify-covers.py` 在隔离工程对比第 150 帧解码像素与 `.pcraft` 底图，读回独立的标题、渐变和帧图层；PhotoCraft 改字后发布 PNG R2，旧 PNG、MP4、`.fcproj`、`.ecproj` 和原剪辑 revision 不变。跨工程读取、过期 revision、越界时间和损坏的封面均失败，不发布新 PNG。
+- Linux x64 沙箱解包版通过显示封面、原生打开 `.pcraft`（真实 PhotoCraft 窗口内可见中文和三个图层）、两种文件下载、更新 PNG、重新打开页面及 320–1280 px 布局检查。未调用模型或远程素材服务。
+
 ## 本机字幕验收
 
 - FilmCraft Snap `0.20.1` 能列出 `transcript.generate`；在隔离媒体上执行返回 `built without the whisper feature`，因此没有使用它冒充成功的转写。
@@ -137,7 +144,7 @@ content-length: 1024
 - `initialize` 协商 `2025-06-18` 与 `2025-11-25`，告知 serverInfo 和 tools capability；
 - `tools/list` 返回 11 个工具，名称唯一，全部为严格 object Schema；
 - 隔离数据目录下 `get_project_context` 返回空工程、引擎状态和 Provider 摘要；
-- `list_audio_library` 能按类型和关键词检索内置音效；
+- `list_audio_library` 可查询空工作区，也能按类型和关键词检索已登记的测试音效；
 - 写入工具 Schema 必填 `project_id + expected_revision`；缺参数或指定不存在的工程会被拒绝；
 - 未知方法返回 JSON-RPC `-32601`；
 - 在真实 `data/` 工程上调用 FilmCraft / EffectCraft inspect，返回真实 sequence 与 activeComposition；

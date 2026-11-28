@@ -7,6 +7,17 @@ use uuid::Uuid;
 
 use crate::domain::{Actor, AudioItem, DemoRequest, NativeProjects, Operation, ProjectManifest, ProjectStatus, ProjectTarget, StateError, TICKS_PER_SECOND};
 
+#[derive(Debug)]
+pub struct FileLock(pub(crate) File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // Closing alone can leave a Unix flock held briefly by a concurrent fork,
+        // until its close-on-exec descriptors are closed. Release it here instead.
+        let _ = self.0.unlock();
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
@@ -32,13 +43,13 @@ impl Store {
 
     /// Hold this guard from reading the write preconditions through committing the result.
     /// Web, CLI and MCP can be separate processes using the same data directory.
-    pub async fn lock_writes(&self) -> anyhow::Result<File> {
+    pub async fn lock_writes(&self) -> anyhow::Result<FileLock> {
         let file = self.open_lock().await?;
         Self::locked(file.try_lock(), file)
     }
 
     /// Native readouts and revision polling must not report a half-installed render.
-    pub async fn lock_reads(&self) -> anyhow::Result<File> {
+    pub async fn lock_reads(&self) -> anyhow::Result<FileLock> {
         let file = self.open_lock().await?;
         Self::locked(file.try_lock_shared(), file)
     }
@@ -48,9 +59,9 @@ impl Store {
             .open(self.root.join(".cutbot-write.lock")).await?.into_std().await)
     }
 
-    fn locked(result: Result<(), TryLockError>, file: File) -> anyhow::Result<File> {
+    fn locked(result: Result<(), TryLockError>, file: File) -> anyhow::Result<FileLock> {
         match result {
-            Ok(()) => Ok(file),
+            Ok(()) => Ok(FileLock(file)),
             Err(TryLockError::WouldBlock) => Err(StateError::Busy.into()),
             Err(TryLockError::Error(error)) => Err(error.into()),
         }
@@ -249,6 +260,18 @@ mod tests {
         assert_eq!(operations.len(), 2);
         assert_eq!(operations[0].revision, 2);
         assert_eq!(operations[1].revision, 3);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn guard_releases_lock_even_if_a_fork_still_holds_the_descriptor() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path().to_path_buf());
+        let guard = store.lock_writes().await.unwrap();
+        let inherited = guard.0.try_clone().unwrap();
+        drop(guard);
+        assert!(store.lock_writes().await.is_ok());
+        drop(inherited);
     }
 
     #[tokio::test]

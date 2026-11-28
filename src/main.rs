@@ -2,7 +2,9 @@ mod adapters;
 mod api;
 mod app;
 mod config;
+mod covers;
 mod domain;
+mod engines;
 mod mcp;
 mod motion;
 mod presets;
@@ -23,18 +25,14 @@ use domain::{Actor, DemoRequest, ProjectTarget};
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = args.first().map(String::as_str).unwrap_or("serve");
-    let config = Config::from_env()?;
+    let config = Config::from_env().await?;
 
     if command == "doctor" {
-        let state = AppState::new(config).await?;
-        let mut report = serde_json::to_value(state.health())?;
-        if let Some(path) = &state.config.filmcraft_cli {
-            report["filmcraft_version"] = serde_json::Value::String(adapters::process::version(path).await);
+        let mut report = serde_json::to_value(config.health())?;
+        for (name, engine) in [("filmcraft", &config.filmcraft), ("effectcraft", &config.effectcraft), ("photocraft", &config.photocraft)] {
+            if let Some(version) = &engine.health.version { report[format!("{name}_version")] = version.clone().into(); }
         }
-        if let Some(path) = &state.config.effectcraft_cli {
-            report["effectcraft_version"] = serde_json::Value::String(adapters::process::version(path).await);
-        }
-        report["providers"] = serde_json::to_value(state.provider_statuses())?;
+        report["providers"] = serde_json::to_value(providers::ProviderRegistry::load(&config.root).await?.statuses())?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }

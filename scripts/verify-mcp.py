@@ -85,9 +85,18 @@ def main():
             assert 'api_key' not in json.dumps(payload) and 'access_token' not in json.dumps(payload)
 
             library = mcp.call('list_audio_library', {'kind': 'sfx', 'query': 'whoosh'})
+            assert library['isError'] is False and library['structuredContent']['items'] == []
+            assert not (Path(directory) / 'media' / 'source.mp4').exists(), 'core startup must not need FFmpeg'
+            # Index fixtures here so the read-only MCP query doesn't depend on demo rendering.
+            fixtures = [{
+                'id': f'00000000-0000-0000-0000-00000000000{i}', 'kind': kind,
+                'name': 'test audio', 'path': str(Path(directory) / f'{i}.wav'),
+                'tags': tags, 'built_in': False, 'created_at': '2026-01-01T00:00:00Z',
+            } for i, kind, tags in [(1, 'sfx', ['whoosh']), (2, 'music', ['whoosh']), (3, 'sfx', ['click'])]]
+            (Path(directory) / 'library.json').write_text(json.dumps(fixtures), encoding='utf-8')
+            library = mcp.call('list_audio_library', {'kind': 'sfx', 'query': 'WHOOSH'})
             assert library['isError'] is False
-            assert len(library['structuredContent']['items']) == 1
-            assert library['structuredContent']['items'][0]['kind'] == 'sfx'
+            assert [item['id'] for item in library['structuredContent']['items']] == [fixtures[0]['id']]
 
             missing = mcp.call('get_operation_log', {'limit': 5})
             assert missing['isError'] is True
