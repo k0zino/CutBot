@@ -2,7 +2,7 @@ use std::{path::PathBuf, time::Duration};
 
 use serde_json::{json, Value};
 
-use crate::config::CuteCubeConfig;
+use crate::{config::CuteCubeConfig, time::{RationalRate, TimeError}};
 
 #[derive(Clone)]
 pub struct CuteCubeClient {
@@ -18,12 +18,10 @@ pub struct RenderedAnimation {
 }
 
 impl RenderedAnimation {
-    pub fn duration_ticks(&self) -> Option<i64> {
+    pub fn duration_ticks(&self) -> Result<Option<i64>, TimeError> {
         match (self.frames, self.fps) {
-            (Some(frames), Some(fps)) if frames >= 0 && fps > 0 => {
-                frames.checked_mul(crate::domain::TICKS_PER_SECOND).map(|ticks| ticks / i64::from(fps))
-            }
-            _ => None,
+            (Some(frames), Some(fps)) => RationalRate::per_second(fps).ticks_for_frames(frames).map(Some),
+            _ => Ok(None),
         }
     }
 }
@@ -115,6 +113,19 @@ mod tests {
         let rendered = RenderedAnimation {
             path: PathBuf::new(), job_id: String::new(), frames: Some(74), fps: Some(30),
         };
-        assert_eq!(rendered.duration_ticks(), Some(626_572_800_000));
+        assert_eq!(rendered.duration_ticks(), Ok(Some(626_572_800_000)));
+    }
+
+    #[test]
+    fn invalid_timing_is_not_treated_as_missing_metadata() {
+        let mut rendered = RenderedAnimation {
+            path: PathBuf::new(), job_id: String::new(), frames: Some(74), fps: None,
+        };
+        assert_eq!(rendered.duration_ticks(), Ok(None));
+        rendered.fps = Some(0);
+        assert_eq!(rendered.duration_ticks(), Err(TimeError::InvalidRate));
+        rendered.fps = Some(30);
+        rendered.frames = Some(-1);
+        assert_eq!(rendered.duration_ticks(), Err(TimeError::Negative));
     }
 }

@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{adapters::cutecube::{CuteCubeClient, RenderedAnimation}, config::Config, domain::{StylePreset, TICKS_PER_SECOND}};
+use crate::{adapters::cutecube::{CuteCubeClient, RenderedAnimation}, config::Config, domain::StylePreset, time::{RationalRate, TICKS_PER_SECOND}};
 
 pub const HIGHLIGHT_START: i64 = 3 * TICKS_PER_SECOND;
 pub const HIGHLIGHT_END: i64 = 6 * TICKS_PER_SECOND;
@@ -59,15 +59,15 @@ pub struct Plan {
 
 pub fn check_slot(preset: &StylePreset) -> anyhow::Result<()> {
     let rate = preset.canvas.frame_rate;
-    anyhow::ensure!(preset.duration_ticks() >= HIGHLIGHT_END && u64::from(rate.num) * 3 % u64::from(rate.den) == 0,
+    anyhow::ensure!(preset.duration_ticks()? >= HIGHLIGHT_END
+        && [HIGHLIGHT_START, HIGHLIGHT_END].into_iter().all(|ticks| rate.frames_for_ticks(ticks).is_ok()),
         "此预设没有对齐到整帧的 3–6 秒亮点槽位");
     Ok(())
 }
 
 fn cube_fps(preset: &StylePreset) -> Option<u32> {
-    let rate = preset.canvas.frame_rate;
-    let fps = rate.num / rate.den;
-    (rate.num % rate.den == 0 && [24, 25, 30, 50, 60].contains(&fps)
+    let fps = u32::try_from(preset.canvas.frame_rate.frames_for_ticks(TICKS_PER_SECOND).ok()?).ok()?;
+    ([24, 25, 30, 50, 60].contains(&fps)
         && [540, 720, 1080, 1440, 2160].contains(&preset.canvas.height)
         && u64::from(preset.canvas.width) * 9 == u64::from(preset.canvas.height) * 16).then_some(fps)
 }
@@ -100,11 +100,13 @@ fn qualifies(detail: &Value, id: u32, scene: Scene, name: &str, fps: u32) -> Res
     }
     let invalid = "模板未提供可核验的帧数或帧率。";
     let frames = detail["frames"].as_i64().filter(|n| (1..=100_000).contains(n)).ok_or(invalid)?;
-    let source_rate = detail["fps"].as_i64().filter(|n| (1..=240).contains(n)).ok_or(invalid)?;
+    let source_fps = detail["fps"].as_u64().filter(|n| (1..=240).contains(n)).ok_or(invalid)?;
+    let output_rate = RationalRate::per_second(fps);
     let fps = i64::from(fps);
     // CuteCube's documented renderer rounds output frames to nearest. Never truncate an
     // over-long template or append freeze frames just to get it into the slot.
-    let output_frames = (frames * fps + source_rate / 2) / source_rate;
+    let output_frames = RationalRate::per_second(source_fps as u32)
+        .rescale_frames_nearest(frames, output_rate).map_err(|_| invalid)?;
     if !(fps..=3 * fps).contains(&output_frames) { return Err("这条模板不在 1–3 秒的可用时长内；不裁掉它的动作。"); }
     if scene == Scene::Recipe {
         return Err("配方需要按实际素材重建；此版本不把目录的默认配方当成你的配方。");
@@ -114,7 +116,8 @@ fn qualifies(detail: &Value, id: u32, scene: Scene, name: &str, fps: u32) -> Res
         defaults[key]["default"].as_str().filter(|value| !value.is_empty() && value.len() <= 100).map(str::to_owned)
             .ok_or("没有读到三件资源的默认素材，不能判断是否适合。")
     }).collect::<Result<Vec<_>, _>>()?;
-    Ok(Candidate { id, name: name.to_owned(), duration_ticks: output_frames * TICKS_PER_SECOND / fps, default_assets })
+    let duration_ticks = output_rate.ticks_for_frames(output_frames).map_err(|_| invalid)?;
+    Ok(Candidate { id, name: name.to_owned(), duration_ticks, default_assets })
 }
 
 pub async fn plan(config: &Config, preset: &StylePreset, scene: Scene) -> anyhow::Result<Plan> {
@@ -140,7 +143,7 @@ pub async fn render_confirmed(config: &Config, preset: &StylePreset, scene: Scen
     let current = find(&client, scene, fps).await?;
     if current.as_ref().ok() != Some(candidate) { return Err(PlanChanged.into()); }
     let rendered = client.render(candidate.id, preset.canvas.height, fps).await?;
-    anyhow::ensure!(rendered.duration_ticks() == Some(candidate.duration_ticks), "CuteCube 返回的渲染时长与确认方案不符");
+    anyhow::ensure!(rendered.duration_ticks()? == Some(candidate.duration_ticks), "CuteCube 返回的渲染时长与确认方案不符");
     Ok(rendered)
 }
 

@@ -1,5 +1,6 @@
 use std::{path::{Path, PathBuf}, process::Stdio, sync::Arc};
 
+use anyhow::Context;
 use serde::Serialize;
 use serde_json::json;
 use tokio::process::Command;
@@ -14,6 +15,7 @@ use crate::{
     domain::{Actor, Artifact, AudioItem, AudioKind, Bootstrap, DemoRequest, MarkerRequest, ProjectManifest, ProjectStatus, ProjectSummary, ProjectTarget, StateError, StylePreset},
     motion::{self, Choice, HIGHLIGHT_END, HIGHLIGHT_START}, presets,
     store::{atomic_write, Store},
+    time::TICKS_PER_SECOND,
 };
 
 pub struct AppState {
@@ -168,13 +170,14 @@ impl AppState {
 
     pub async fn generate_demo(&self, request: DemoRequest) -> anyhow::Result<ProjectManifest> {
         self.validate_request(&request)?;
+        let preset = self.preset(&request.preset_id)?;
+        let duration_ticks = preset.duration_ticks()?;
+        if request.motion.is_some() { motion::check_slot(preset)?; }
         // A clean installation can reach Settings without FFmpeg or either editing engine.
         self.config.filmcraft_cli()?;
         self.config.effectcraft_cli()?;
         let media = media::ensure_demo_media(&self.config, &self.store).await?;
         let _guard = self.store.lock_writes().await?;
-        let preset = self.preset(&request.preset_id)?;
-        if request.motion.is_some() { motion::check_slot(preset)?; }
         let library = self.store.library().await?;
         let music = select_audio(&library, request.music_id, &media.music)?;
         let sfx = select_audio(&library, request.sfx_id, &media.sfx)?;
@@ -184,9 +187,8 @@ impl AppState {
             Some((candidate.id, rendered))
         } else if request.use_cutecube {
             let config = self.config.cutecube.clone().ok_or_else(|| anyhow::anyhow!("CuteCube MCP is not configured"))?;
-            let rate = preset.canvas.frame_rate;
-            anyhow::ensure!(rate.num % rate.den == 0, "CuteCube demo requires a whole-number frame rate");
-            let fps = rate.num / rate.den;
+            let fps = u32::try_from(preset.canvas.frame_rate.frames_for_ticks(TICKS_PER_SECOND)
+                .context("CuteCube demo requires a whole-number frame rate")?)?;
             anyhow::ensure!([24, 25, 30, 50, 60].contains(&fps), "CuteCube does not support fps {fps}");
             anyhow::ensure!([540, 720, 1080, 1440, 2160].contains(&preset.canvas.height), "CuteCube does not support output height {}", preset.canvas.height);
             let client = CuteCubeClient::new(config);
@@ -200,7 +202,7 @@ impl AppState {
             None
         };
 
-        let mut manifest = self.store.create_project(&request, preset.duration_ticks()).await?;
+        let mut manifest = self.store.create_project(&request, duration_ticks).await?;
         let project_dir = self.store.project_dir(manifest.id);
         let compile = self.compile_project(&request, preset, &project_dir, &media.source, music, sfx, cutecube.as_ref()).await;
         match compile {
@@ -247,6 +249,7 @@ impl AppState {
             Some(Choice::EffectCraft { text }) => Some(text.trim()),
             _ => None,
         };
+        let cube_ticks = match cutecube { Some((_, rendered)) => rendered.duration_ticks()?, None => None };
         let title = effectcraft::create_title(&self.config, project_dir, preset, &request.title, highlight_text).await?;
         let cube_artifact = if let Some((id, rendered)) = cutecube {
             let path = if request.motion.is_some() {
@@ -258,10 +261,10 @@ impl AppState {
                 ("job_id".into(), rendered.job_id.clone()), ("template_id".into(), id.to_string()),
             ].into_iter().collect();
             if let Some(frames) = rendered.frames { metadata.insert("frames".into(), frames.to_string()); }
-            if let Some(ticks) = rendered.duration_ticks() { metadata.insert("duration_ticks".into(), ticks.to_string()); }
+            if let Some(ticks) = cube_ticks { metadata.insert("duration_ticks".into(), ticks.to_string()); }
             Some(Artifact { role: "cutecube_animation".into(), provider: "cutecube".into(), path, metadata })
         } else { None };
-        let duration_ticks = if let Some((_, rendered)) = cutecube { rendered.duration_ticks() }
+        let duration_ticks = if cutecube.is_some() { cube_ticks }
             else { title.highlight.as_ref().map(|_| HIGHLIGHT_END - HIGHLIGHT_START) };
         let highlight = cube_artifact.or(title.highlight);
         if let Some(artifact) = &highlight {
@@ -515,10 +518,9 @@ impl AppState {
 
 fn overlay_spec(preset: &StylePreset, ticks: i64) -> anyhow::Result<ExportSpec> {
     let rate = preset.canvas.frame_rate;
-    let top = i128::from(ticks) * i128::from(rate.num);
-    let bottom = i128::from(crate::domain::TICKS_PER_SECOND) * i128::from(rate.den);
-    anyhow::ensure!(top > 0 && top % bottom == 0, "overlay duration is not frame-aligned");
-    Ok(ExportSpec { width: preset.canvas.width, height: preset.canvas.height, rate, frames: (top / bottom).try_into()? })
+    let frames = rate.frames_for_ticks(ticks)?;
+    anyhow::ensure!(frames > 0, "overlay duration must be positive");
+    Ok(ExportSpec { width: preset.canvas.width, height: preset.canvas.height, rate, frames })
 }
 
 fn select_audio<'a>(library: &'a [AudioItem], id: Option<Uuid>, fallback: &'a AudioItem) -> anyhow::Result<&'a AudioItem> {

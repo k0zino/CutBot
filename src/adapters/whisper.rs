@@ -5,7 +5,7 @@ use tokio::{fs, process::Command, time::timeout};
 
 use crate::config::Config;
 
-pub const SAMPLE_RATE: i64 = 16_000;
+pub const SAMPLE_RATE: u32 = 16_000;
 pub const MAX_SECONDS: i64 = 300;
 pub const MAX_UPLOAD: usize = 64 * 1024 * 1024;
 const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
@@ -128,11 +128,11 @@ pub async fn extract_audio(config: &Config, input: &Path, wave: &Path) -> Result
     ]).arg((MAX_SECONDS + 1).to_string()).args(["-f", "s16le", "pipe:1"]);
     let pcm = run(cmd, 45, Failure::BadAudio).await?.stdout;
     if pcm.len() < 32 || !pcm.len().is_multiple_of(2) { return Err(Failure::BadAudio); }
-    if (pcm.len() as i64 / 2) > MAX_SECONDS * SAMPLE_RATE { return Err(Failure::TooLong); }
+    if pcm.len() / 2 > (MAX_SECONDS as usize) * (SAMPLE_RATE as usize) { return Err(Failure::TooLong); }
 
     let mut data = Vec::with_capacity(44 + pcm.len());
     let size = pcm.len() as u32;
-    let rate = SAMPLE_RATE as u32;
+    let rate = SAMPLE_RATE;
     data.extend_from_slice(b"RIFF");
     data.extend_from_slice(&(36 + size).to_le_bytes());
     data.extend_from_slice(b"WAVEfmt ");

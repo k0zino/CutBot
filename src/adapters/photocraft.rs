@@ -3,7 +3,7 @@ use std::{path::Path, process::Stdio, time::Duration};
 use serde_json::{Value, json};
 use tokio::{fs, process::Command, time::timeout};
 
-use crate::{adapters::process::headless, config::Config, domain::TICKS_PER_SECOND};
+use crate::{adapters::process::headless, config::Config, time::RationalRate};
 
 pub const WIDTH: i64 = 1280;
 pub const HEIGHT: i64 = 720;
@@ -43,7 +43,8 @@ pub async fn extract(config: &Config, video: &Path, frame_png: &Path, ticks: i64
     if stream["codec_name"] != "h264" { return Err(Failure::Video); }
     let (num, den) = stream["avg_frame_rate"].as_str().and_then(|s| s.split_once('/')).ok_or(Failure::Video)?;
     let count = stream["nb_frames"].as_str().and_then(|s| s.parse::<i64>().ok()).ok_or(Failure::Video)?;
-    let frame = frame_at(ticks, duration, count, num.parse().map_err(|_| Failure::Video)?, den.parse().map_err(|_| Failure::Video)?)?;
+    let rate = RationalRate { num: num.parse().map_err(|_| Failure::Video)?, den: den.parse().map_err(|_| Failure::Video)? };
+    let frame = frame_at(ticks, duration, count, rate)?;
     let mut ffmpeg = headless(&config.ffmpeg);
     ffmpeg.args([
         "-hide_banner", "-loglevel", "error", "-nostdin", "-xerror", "-filter_threads", "2",
@@ -57,14 +58,12 @@ pub async fn extract(config: &Config, video: &Path, frame_png: &Path, ticks: i64
     Ok(frame)
 }
 
-fn frame_at(ticks: i64, duration: i64, count: i64, num: u32, den: u32) -> Result<Frame, Failure> {
-    if count <= 0 || num == 0 || den == 0 { return Err(Failure::Video); }
-    let numerator = i128::from(TICKS_PER_SECOND) * i128::from(den);
-    let rate = i128::from(num);
-    if i128::from(count) * numerator / rate != i128::from(duration) { return Err(Failure::Video); }
-    // At EOF use the last frame. Each frame owns the interval starting at its tick.
-    let index = (((i128::from(ticks) + 1) * rate - 1) / numerator).min(i128::from(count - 1));
-    Ok(Frame { index: index as i64, ticks: (index * numerator / rate) as i64 })
+fn frame_at(ticks: i64, duration: i64, count: i64, rate: RationalRate) -> Result<Frame, Failure> {
+    if count <= 0 || rate.floor_ticks_for_frames(count).ok() != Some(duration) { return Err(Failure::Video); }
+    // At EOF use the last frame. Each frame owns the interval starting at its floored tick.
+    let index = rate.frame_at_tick(ticks).map_err(|_| Failure::Video)?.min(count - 1);
+    let ticks = rate.floor_ticks_for_frames(index).map_err(|_| Failure::Video)?;
+    Ok(Frame { index, ticks })
 }
 
 pub async fn compose(config: &Config, frame: &Path, document: &Path, title: &str) -> Result<(), Failure> {
@@ -154,12 +153,23 @@ mod tests {
     fn frame_selection_uses_exact_ticks_and_clamps_eof() {
         let count = 300;
         let duration = 2_542_700_160_000; // 300 frames at 30000/1001 fps
-        let at = |ticks| frame_at(ticks, duration, count, 30_000, 1_001).unwrap();
+        let rate = RationalRate { num: 30_000, den: 1_001 };
+        let at = |ticks| frame_at(ticks, duration, count, rate).unwrap();
         assert_eq!(at(0).index, 0);
         assert_eq!(at(8_475_667_199).index, 0);
         assert_eq!(at(8_475_667_200).index, 1);
         assert_eq!(at(duration).index, 299);
         assert_eq!(at(duration).ticks, 2_534_224_492_800);
-        assert!(matches!(frame_at(0, duration, 299, 30_000, 1_001), Err(Failure::Video)));
+        assert!(matches!(frame_at(0, duration, count - 1, rate), Err(Failure::Video)));
+    }
+
+    #[test]
+    fn frame_selection_keeps_the_floored_boundary_for_fractional_ticks() {
+        let rate = RationalRate::per_second(29);
+        let boundary = 8_759_172_413; // floor of the start of frame 1
+        let duration = 17_518_344_827;
+        assert_eq!(frame_at(boundary - 1, duration, 2, rate).unwrap().index, 0);
+        let frame = frame_at(boundary, duration, 2, rate).unwrap();
+        assert_eq!((frame.index, frame.ticks), (1, boundary));
     }
 }

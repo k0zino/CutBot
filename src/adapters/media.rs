@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use serde_json::Value;
 
-use crate::{adapters::process::{run, run_json}, config::Config, domain::{AudioItem, AudioKind, RationalRate}, store::Store};
+use crate::{adapters::process::{run, run_json}, config::Config, domain::{AudioItem, AudioKind}, store::Store, time::RationalRate};
 
 pub const DEMO_MUSIC_ID: &str = "00000000-0000-0000-0000-000000000001";
 pub const DEMO_SFX_ID: &str = "00000000-0000-0000-0000-000000000002";

@@ -11,6 +11,7 @@ mod presets;
 mod prompts;
 mod store;
 mod subtitles;
+mod time;
 
 use std::{io::Write, sync::Arc};
 

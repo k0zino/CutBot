@@ -5,8 +5,9 @@ use serde_json::{json, Value};
 use crate::{
     adapters::{media::{self, ExportSpec}, process::{run, run_json, run_json_lines}},
     config::Config,
-    domain::{Artifact, AudioItem, MarkerRequest, StylePreset, TICKS_PER_SECOND},
+    domain::{Artifact, AudioItem, MarkerRequest, StylePreset},
     motion::HIGHLIGHT_START,
+    time::TICKS_PER_SECOND,
 };
 
 pub struct FilmCraftInput<'a> {
@@ -35,6 +36,7 @@ pub struct FilmCraftOutput {
 }
 
 pub async fn create_project(config: &Config, input: FilmCraftInput<'_>) -> anyhow::Result<FilmCraftOutput> {
+    let duration = input.preset.duration_ticks()?;
     let cli = config.filmcraft_cli()?;
     let fcproj = input.project_dir.join("timeline.fcproj");
     let preview = input.project_dir.join("preview.png");
@@ -63,7 +65,6 @@ pub async fn create_project(config: &Config, input: FilmCraftInput<'_>) -> anyho
     }
 
     let media = run_json(cli, &strings(&["--project", &fcproj.to_string_lossy(), "inspect", "project"])).await?;
-    let duration = input.preset.duration_ticks();
     let title_duration = (4 * TICKS_PER_SECOND).min(duration);
     let sfx_start = TICKS_PER_SECOND / 2;
     let music_duration = bounded_duration(&media, &items[2], 0, duration)?;

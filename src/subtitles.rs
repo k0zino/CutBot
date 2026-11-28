@@ -5,9 +5,11 @@ use serde::{Deserialize, Serialize};
 use tokio::fs;
 use uuid::Uuid;
 
-use crate::{adapters::whisper::{self, LocalWhisper}, config::Config, domain::{Actor, TICKS_PER_SECOND}, store::{atomic_json, FileLock, Store}};
+use crate::{
+    adapters::whisper::{self, LocalWhisper}, config::Config, domain::Actor, store::{atomic_json, FileLock, Store},
+    time::{RationalRate, floor_millis_for_ticks, millis_for_ticks, ticks_for_millis},
+};
 
-const MS: i64 = TICKS_PER_SECOND / 1000;
 const MAX_REVIEWS: usize = 32;
 const MAX_CUES: usize = 600;
 const MAX_TEXT: usize = 2048;
@@ -170,7 +172,8 @@ pub async fn transcribe(config: &Config, store: &Store, name: String, language: 
     let pcm = whisper::extract_audio(config, &input, &wave).await?;
     fs::remove_file(&input).await.map_err(|_| Storage)?;
     let speech = engine.transcribe(&wave, staging.path(), language).await?;
-    let duration_ticks = (pcm.len() as i64 / 2) * (TICKS_PER_SECOND / whisper::SAMPLE_RATE);
+    let samples = i64::try_from(pcm.len() / 2).map_err(|_| Storage)?;
+    let duration_ticks = RationalRate::per_second(whisper::SAMPLE_RATE).ticks_for_frames(samples).map_err(|_| Storage)?;
     let info = Summary { id: Uuid::new_v4(), name: name.into(), duration_ticks, model: engine.model_label(),
         language: speech.result.language.clone(), revision: 1, actor: Actor::System, created_at: Utc::now() };
     let review = draft(info, speech, &pcm)?;
@@ -213,16 +216,23 @@ pub async fn srt(store: &Store, id: Uuid, expected: u64) -> Result<String, Subti
     use std::fmt::Write;
     let mut output = String::new();
     for (index, cue) in cues.iter().enumerate() {
-        let start = srt_time(cue.start_ticks);
-        let end = srt_time(cue.end_ticks);
+        let start = srt_time(cue_millis(cue.start_ticks)?);
+        let end = srt_time(cue_millis(cue.end_ticks)?);
         let _ = write!(output, "{}\r\n{start} --> {end}\r\n{}\r\n\r\n", index + 1, cue.text.replace('\n', "\r\n"));
     }
     Ok(output)
 }
 
-fn srt_time(ticks: i64) -> String {
-    let ms = ticks / MS;
+fn srt_time(ms: i64) -> String {
     format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+fn cue_millis(ticks: i64) -> Result<i64, SubtitleError> {
+    millis_for_ticks(ticks).map_err(|_| SubtitleError::InvalidCue)
+}
+
+fn cue_ticks(ms: i64) -> Result<i64, SubtitleError> {
+    ticks_for_millis(ms).map_err(|_| SubtitleError::InvalidCue)
 }
 
 fn validate(review: &Review, cues: &mut [Cue]) -> Result<(), SubtitleError> {
@@ -232,7 +242,7 @@ fn validate(review: &Review, cues: &mut [Cue]) -> Result<(), SubtitleError> {
     let mut raw_ids = HashSet::new();
     for cue in cues {
         if cue.start_ticks < end || cue.end_ticks <= cue.start_ticks || cue.end_ticks > review.info.duration_ticks
-           || cue.start_ticks % MS != 0 || cue.end_ticks % MS != 0 || cue.text.len() > MAX_TEXT
+           || cue_millis(cue.start_ticks).is_err() || cue_millis(cue.end_ticks).is_err() || cue.text.len() > MAX_TEXT
            || cue.raw_index.is_some_and(|id| id >= review.raw.len() || !raw_ids.insert(id)) {
             return Err(SubtitleError::InvalidCue);
         }
@@ -263,7 +273,8 @@ fn draft(info: Summary, speech: whisper::Speech, pcm: &[u8]) -> Result<Review, S
     }).collect();
     let mut order: Vec<_> = (0..raw.len()).collect();
     order.sort_by_key(|&index| raw[index].source_start_ms);
-    let limit = info.duration_ticks / MS;
+    // Do not round the audio endpoint up past the last decoded sample.
+    let limit = floor_millis_for_ticks(info.duration_ticks).map_err(|_| SubtitleError::InvalidCue)?;
     let mut end = 0;
     let mut cues = vec![];
     for index in order {
@@ -272,10 +283,10 @@ fn draft(info: Summary, speech: whisper::Speech, pcm: &[u8]) -> Result<Review, S
         let stop = original.source_end_ms.clamp(0, limit);
         let text = wrap(&original.text);
         if start >= stop || text.is_empty() { continue; }
-        cues.push(Cue { start_ticks: start * MS, end_ticks: stop * MS, text, raw_index: Some(index), reviewed: false });
+        cues.push(Cue { start_ticks: cue_ticks(start)?, end_ticks: cue_ticks(stop)?, text, raw_index: Some(index), reviewed: false });
         end = stop;
     }
-    let gaps = audible_gaps(pcm, &cues, limit);
+    let gaps = audible_gaps(pcm, &cues, limit)?;
     let mut review = Review { info, cues: vec![], raw, gaps };
     validate(&review, &mut cues)?;
     review.cues = cues;
@@ -308,16 +319,18 @@ fn display_width(ch: char) -> usize {
 
 // Screen unmatched audio for noticeable energy, not for speech. Be explicit
 // about this distinction in the review UI. A held tone/music can be flagged too.
-fn audible_gaps(pcm: &[u8], cues: &[Cue], duration_ms: i64) -> Vec<Bounds> {
+fn audible_gaps(pcm: &[u8], cues: &[Cue], duration_ms: i64) -> Result<Vec<Bounds>, SubtitleError> {
     let mut gaps = vec![];
     let mut previous_end = 0;
-    for (start, end) in cues.iter().map(|c| (c.start_ticks / MS, c.end_ticks / MS)).chain([(duration_ms, duration_ms)]) {
+    let ranges = cues.iter().map(|cue| -> Result<_, SubtitleError> { Ok((cue_millis(cue.start_ticks)?, cue_millis(cue.end_ticks)?)) });
+    for range in ranges.chain([Ok((duration_ms, duration_ms))]) {
+        let (start, end) = range?;
         if start - previous_end >= 900 {
             const BLOCK: usize = whisper::SAMPLE_RATE as usize / 10;
             const BYTES_MS: usize = whisper::SAMPLE_RATE as usize * 2 / 1000;
             let from = (previous_end + 100) as usize * BYTES_MS;
             let to = (start - 100) as usize * BYTES_MS;
-            let blocks = pcm[from..to].chunks_exact(BLOCK * 2);
+            let blocks = pcm.get(from..to).ok_or(SubtitleError::InvalidCue)?.chunks_exact(BLOCK * 2);
             let mut run = 0;
             let mut first = None;
             let mut last = 0;
@@ -330,19 +343,21 @@ fn audible_gaps(pcm: &[u8], cues: &[Cue], duration_ms: i64) -> Vec<Bounds> {
                 }
             }
             if let Some(first) = first {
-                gaps.push(Bounds { start_ticks: (previous_end + 100 + first as i64 * 100) * MS,
-                    end_ticks: (previous_end + 100 + last as i64 * 100) * MS });
+                gaps.push(Bounds { start_ticks: cue_ticks(previous_end + 100 + first as i64 * 100)?,
+                    end_ticks: cue_ticks(previous_end + 100 + last as i64 * 100)? });
             }
         }
         previous_end = end;
     }
-    gaps
+    Ok(gaps)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    use crate::time::TICKS_PER_SECOND;
 
     fn fixture() -> Review {
         let pcm = vec![0; 3 * 16_000 * 2];
@@ -361,8 +376,8 @@ mod tests {
         let review = fixture();
         let id = review.info.id;
         assert_eq!(review.cues[0].start_ticks, 0);
-        assert_eq!(review.cues[1].start_ticks, 1000 * MS);
-        assert_eq!(review.cues[1].end_ticks, 3000 * MS);
+        assert_eq!(review.cues[1].start_ticks, TICKS_PER_SECOND);
+        assert_eq!(review.cues[1].end_ticks, 3 * TICKS_PER_SECOND);
         assert!(review.raw[0].low_confidence);
         let folder = dir(&store, id);
         atomic_json(&folder.join(REVIEW_FILE), &review).await.unwrap();
@@ -387,14 +402,30 @@ mod tests {
     fn flags_audible_unmatched_spans_and_rejects_overlapping_edits() {
         let review = fixture();
         let mut cues = review.cues.clone();
-        cues[0].end_ticks += MS;
+        cues[0].end_ticks += ticks_for_millis(1).unwrap();
         assert!(matches!(validate(&review, &mut cues), Err(SubtitleError::InvalidCue)));
         let silence = vec![0; 16_000 * 2];
-        assert!(audible_gaps(&silence, &[], 1000).is_empty());
+        assert!(audible_gaps(&silence, &[], 1000).unwrap().is_empty());
         let signal = [3000i16.to_le_bytes(); 16000].concat();
-        let gaps = audible_gaps(&signal, &[], 1000);
+        let gaps = audible_gaps(&signal, &[], 1000).unwrap();
         assert_eq!(gaps.len(), 1);
-        assert_eq!(gaps[0].start_ticks, 100 * MS);
-        assert_eq!(gaps[0].end_ticks, 900 * MS);
+        assert_eq!(gaps[0].start_ticks, ticks_for_millis(100).unwrap());
+        assert_eq!(gaps[0].end_ticks, ticks_for_millis(900).unwrap());
+    }
+
+    #[test]
+    fn drafts_floor_partial_milliseconds_and_edits_require_alignment() {
+        let samples = 1_601; // 100 ms + one sample at 16 kHz.
+        let pcm = vec![0; samples as usize * 2];
+        let mut info = fixture().info;
+        info.duration_ticks = RationalRate::per_second(whisper::SAMPLE_RATE).ticks_for_frames(samples).unwrap();
+        let speech = serde_json::from_value(json!({"result":{"language":"en"},"transcription":[
+            {"offsets":{"from":0,"to":101},"text":"Check sample boundary"}
+        ]})).unwrap();
+        let review = draft(info, speech, &pcm).unwrap();
+        assert_eq!(review.cues[0].end_ticks, 25_401_600_000);
+        let mut cues = review.cues.clone();
+        cues[0].end_ticks += 1; // Still inside the audio, but not a valid SRT boundary.
+        assert!(matches!(validate(&review, &mut cues), Err(SubtitleError::InvalidCue)));
     }
 }

@@ -4,26 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// The exact time base shared by FilmCraft and EffectCraft.
-pub const TICKS_PER_SECOND: i64 = 254_016_000_000;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RationalRate {
-    pub num: u32,
-    pub den: u32,
-}
-
-impl RationalRate {
-    pub fn as_f64(self) -> f64 {
-        self.num as f64 / self.den as f64
-    }
-
-    /// Convert whole frames to exact ticks. The harness keeps edit math in integers.
-    pub fn ticks_for_frames(self, frames: i64) -> i64 {
-        frames * TICKS_PER_SECOND * self.den as i64 / self.num as i64
-    }
-
-}
+use crate::time::{RationalRate, TimeError};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Canvas {
@@ -66,15 +47,15 @@ pub struct StylePreset {
 }
 
 impl StylePreset {
-    pub fn duration_ticks(&self) -> i64 {
+    pub fn duration_ticks(&self) -> Result<i64, TimeError> {
         self.canvas.frame_rate.ticks_for_frames(self.duration_frames)
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(!self.id.is_empty(), "preset id is empty");
         anyhow::ensure!(self.canvas.width > 0 && self.canvas.height > 0, "canvas is empty");
-        anyhow::ensure!(self.canvas.frame_rate.num > 0 && self.canvas.frame_rate.den > 0, "frame rate is invalid");
         anyhow::ensure!(self.duration_frames > 0, "duration must be positive");
+        self.duration_ticks()?;
         anyhow::ensure!(self.title.accent.starts_with('#'), "accent must be a hex color");
         Ok(())
     }
@@ -274,11 +255,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frame_math_is_exact_for_integer_and_ntsc_rates() {
-        assert_eq!(RationalRate { num: 30, den: 1 }.ticks_for_frames(180), 1_524_096_000_000);
-        let ntsc = RationalRate { num: 30_000, den: 1_001 };
-        assert_eq!(ntsc.ticks_for_frames(30_000), 1_001 * TICKS_PER_SECOND);
-        assert_eq!(ntsc.ticks_for_frames(1), 8_475_667_200);
+    fn preset_validation_rejects_unrepresentable_durations() {
+        let mut preset = crate::presets::presets().remove(0);
+        preset.canvas.frame_rate = RationalRate { num: 30_000, den: 1_001 };
+        preset.duration_frames = 108_000;
+        assert!(preset.validate().is_ok());
+        preset.duration_frames = i64::MAX;
+        assert!(matches!(preset.validate().unwrap_err().downcast_ref::<TimeError>(), Some(TimeError::Overflow)));
+        preset.canvas.frame_rate = RationalRate::per_second(29);
+        preset.duration_frames = 1;
+        assert!(matches!(preset.validate().unwrap_err().downcast_ref::<TimeError>(), Some(TimeError::Inexact)));
     }
 
     #[test]
