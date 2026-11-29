@@ -136,8 +136,8 @@ impl Store {
         }
     }
 
-    /// Check under the data-directory write lock, before invoking any native command.
-    pub async fn project_for_write(&self, target: ProjectTarget) -> anyhow::Result<ProjectManifest> {
+    /// Check under the appropriate data-directory lock before reading or changing native state.
+    pub async fn ready_project_at(&self, target: ProjectTarget) -> anyhow::Result<ProjectManifest> {
         let project = self.project(target.project_id).await?;
         if project.revision != target.expected_revision {
             return Err(StateError::RevisionConflict {
@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(reopened.revision, 3);
         assert_eq!(reopened.id, project.id);
         let stale = ProjectTarget { project_id: project.id, expected_revision: 2 };
-        assert!(matches!(store.project_for_write(stale).await.unwrap_err().downcast_ref::<StateError>(),
+        assert!(matches!(store.ready_project_at(stale).await.unwrap_err().downcast_ref::<StateError>(),
             Some(StateError::RevisionConflict { current: 3, .. })));
         let operations = store.operations(project.id).await.unwrap();
         assert_eq!(operations.len(), 2);

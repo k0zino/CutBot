@@ -104,9 +104,9 @@ Brief → Planner → EditOps → Schema/Revision 校验
 接入顺序：
 
 1. **FilmCraft / EffectCraft**：从现有原生链路提取首个配置，作为其他适配的参考；保留 `.fcproj` / `.ecproj` 的可编辑交付。
-2. **Premiere Pro**：先做时间线交接，验证 PR ↔ FilmCraft 的 **FCP 7 XML（`xmeml`，不是 `.fcpxml`）** 和素材重连。两边直接导入/导出，不需要安装 Final Cut Pro，也不承诺 `.prproj` 直读或无损往返。PR 原生自动化须等官方接口和目标版本验收后再开放。
-   - **After Effects 动效交接单独验收**：AE 不直接打开 `.ecproj`。验证 EffectCraft 导入 `.aep` / `.aepx`、导出 `.aep` 的转换报告及目标端结果；只要求保留画面时可交付带透明通道的 ProRes 4444 素材。
-3. **CapCut**：当前 Linux 开发环境没有可验收的桌面版，等有 Windows 电脑再验证实际安装版本、导入/导出和可用的官方自动化入口。在此之前不宣称支持；如果实测只能做文件交付或人工操作指引，就只开放这两类能力，不假设能改私有工程。
+2. **Premiere Pro**：工作台可导出 **FCP 7 XML（`xmeml`）**，回读检查素材链接、帧率与时长，并报告剪切点变化。Windows 上已验证一个样片的双向 XML，跨工作区重连和官方原生自动化仍待验收。
+   - **After Effects**：可交付 EffectCraft 导出的 AEP，检查合成、图层和丢失素材，展示转换报告；透明素材可选 ProRes 4444。导入外部 `.aep` / `.aepx` 到 CutBot 工程仍待接入。
+3. **剪映专业版 / CapCut**：工作台提供成片 MP4 文件交付。后续验证各发行版本的其他交换格式和官方自动化入口。
 4. **其他剪辑软件**：按实际需求新增配置和适配器，逐个做目标平台的回读或交付验收，不默认随 CutBot 打包。
 
 **验收**：同一剪辑任务选择不同软件时，使用对应的工作流和 Skill。原生写入能在目标编辑器中回读；文件交付能在目标版本导入并核对素材链接、帧率与剪切点。不能保留的内容显式列出。
@@ -114,7 +114,8 @@ Brief → Planner → EditOps → Schema/Revision 校验
 ## 安装与分发
 
 - [x] 启动时自动发现 FilmCraft / EffectCraft / PhotoCraft，显示版本、来源和无法运行的状态；不需要时不装可选组件；
-- [ ] 验收 Linux / Windows / macOS 的实际官方安装路径、文件可见性、原生打开与导出；
+- [x] Windows x64 解包版、官方便携 CLI 的安装目录探测及原生样片出片；
+- [ ] 验收 Windows MSI 和 macOS 的实际安装路径、文件可见性、原生打开与导出；
 - [ ] 首次启动引导用户按需安装，继续由上游或系统更新。离线包另评估；不默认内置全部编辑器。见[引擎安装与更新](ENGINES.md)。
 
 ## 明确不做

@@ -86,7 +86,7 @@ pub async fn create(state: &AppState, project_id: Uuid, request: Create) -> anyh
     let title = title(&request.title)?;
     let _guard = state.store.lock_writes().await?;
     let target = ProjectTarget { project_id, expected_revision: request.expected_revision };
-    let project = state.store.project_for_write(target).await?;
+    let project = state.store.ready_project_at(target).await?;
     if !state.config.photocraft.health.available { return Err(CoverError::Engine(Failure::Unavailable).into()); }
     let video = &project.artifact("preview_video").ok_or(CoverError::Engine(Failure::Video))?.path;
     let export_revision = state.store.operations(project_id).await?.into_iter().rev()

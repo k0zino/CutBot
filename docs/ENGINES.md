@@ -14,6 +14,8 @@
 
 优先级为**显式覆盖 → `PATH` → 常见安装位置 → 工作区 `.runtime/<应用小写>/bin`**。CLI 与 GUI 在同一目录时优先配对。特殊安装可以用 `FILMCRAFT_CLI` / `EFFECTCRAFT_CLI` / `PHOTOCRAFT_CLI`，桌面程序对应 `*_DESKTOP`，填写完整执行路径。错误的显式覆盖不会悄悄改用别的 CLI。启动时找到了 Flatpak 却没有宿主 CLI 会单独提示；不会擅自放开沙箱或借用 Flatpak 内部文件。只有 AppImage 时也不把 GUI 当成 CLI，推荐另装原生 CLI。CutBot 自己的严格 Snap/Flatpak 发布尚未验收。
 
+样片验收脚本从 `doctor` 获取引擎和 FFmpeg 工具的探测结果。在 Windows PowerShell 中运行 `python scripts/verify-demo.py`，即可沿用工作台的引擎路径。
+
 ## 更新由谁负责
 
 - **推荐：轻装 + 官方安装引导。** 可用 [ArtCraft Launcher](https://github.com/storytold/craft-launcher#where-apps-are-installed) 安装/更新官方发行版，或沿用已有的系统包管理器（例如 `snap refresh`）。Launcher 管理的是它识别的应用发行包，不要假设它会替你升级 macOS 单独放置的 CLI ZIP、开发工作区 `.runtime` 或任意手解压副本。

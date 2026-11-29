@@ -343,7 +343,7 @@ impl AppState {
 
     async fn rerender_outputs(&self, target: ProjectTarget, actor: Actor, change: RenderChange<'_>) -> anyhow::Result<ProjectManifest> {
         let _guard = self.store.lock_writes().await?;
-        let mut manifest = self.store.project_for_write(target).await?;
+        let mut manifest = self.store.ready_project_at(target).await?;
         let filmcraft_project = manifest.native.filmcraft.clone().ok_or_else(|| anyhow::anyhow!("FilmCraft project is missing"))?;
         let preview = manifest.artifact("preview_image").cloned().ok_or_else(|| anyhow::anyhow!("preview image is missing"))?;
         let export = manifest.artifact("preview_video").cloned().ok_or_else(|| anyhow::anyhow!("preview video is missing"))?;
@@ -428,7 +428,7 @@ impl AppState {
 
     pub async fn add_marker_as(&self, target: ProjectTarget, actor: Actor, request: MarkerRequest) -> anyhow::Result<ProjectManifest> {
         let _guard = self.store.lock_writes().await?;
-        let manifest = self.store.project_for_write(target).await?;
+        let manifest = self.store.ready_project_at(target).await?;
         anyhow::ensure!(request.ticks >= 0 && request.ticks <= manifest.duration_ticks, "marker is outside the timeline");
         anyhow::ensure!(!request.name.trim().is_empty() && request.name.len() <= 200 && request.comment.len() <= 2_000,
             "invalid marker name or comment length");

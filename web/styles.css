@@ -389,6 +389,8 @@ summary.settings-row:hover { background: var(--hover); }
 .dialog-header p { margin-top: 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .dialog-body { padding: 14px 16px; }
 .dialog-body .notice { margin: 0; }
+.handoff-warnings { margin: 6px 0 0; padding: 0 0 0 20px; font-size: 12px; overflow-wrap: anywhere; }
+.handoff-warnings li + li { margin-top: 6px; }
 #showEngineDownloads { margin-top: 6px; }
 .cover-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 6px; }
 .cover-controls label { flex: 1 1 160px; }

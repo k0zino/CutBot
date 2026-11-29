@@ -9,9 +9,11 @@ const binary = buildCore({ release: true });
 const bundles = await packager({
   dir: desktop,
   out: path.join(repo, 'target', 'desktop'),
+  tmpdir: path.join(repo, 'target'),
   name: manifest.productName,
   executableName: 'CutBot',
   electronVersion: manifest.devDependencies.electron,
+  download: { cacheRoot: path.join(repo, 'target', 'electron-cache') },
   ...(process.env.ELECTRON_ZIP_DIR ? { electronZipDir: path.resolve(process.env.ELECTRON_ZIP_DIR) } : {}),
   platform: process.platform,
   arch: process.arch,

@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 from fractions import Fraction
@@ -23,18 +22,11 @@ EXPECTED = {
 
 
 def run(args, **kwargs):
-    return subprocess.run([str(arg) for arg in args], check=True, text=True, **kwargs)
+    return subprocess.run([str(arg) for arg in args], check=True, **kwargs)
 
 
-def executable(env_name, candidates, fallback=None):
-    if os.environ.get(env_name):
-        return os.environ[env_name]
-    for candidate in candidates:
-        if found := shutil.which(candidate):
-            return found
-    if fallback and fallback.is_file():
-        return str(fallback)
-    raise RuntimeError(f'{env_name} is not configured; tried {candidates}')
+def run_json(args, **kwargs):
+    return json.loads(run(args, stdout=subprocess.PIPE, **kwargs).stdout)
 
 
 def digest(path):
@@ -42,11 +34,11 @@ def digest(path):
 
 
 def probe_streams(ffprobe, path):
-    return json.loads(run([
+    return run_json([
         ffprobe, '-v', 'error', '-show_entries',
         'stream=codec_type,codec_name,nb_frames,avg_frame_rate,width,height,pix_fmt',
         '-of', 'json', path,
-    ], capture_output=True).stdout)['streams']
+    ])['streams']
 
 
 def verify_final(ffprobe, path, expected):
@@ -69,9 +61,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--cutecube', action='store_true', help='also exercise CuteCube MCP on the Minecraft preset')
     args = parser.parse_args()
-    filmcraft = executable('FILMCRAFT_CLI', ['filmcraft-cli', 'filmcraft.cli'])
-    effectcraft = executable('EFFECTCRAFT_CLI', ['effectcraft-cli'], ROOT / '.runtime/effectcraft/bin/effectcraft-cli')
-    ffprobe = executable('FFPROBE', ['ffprobe'])
+    cargo = ['cargo', 'run', '--locked', '--quiet', '--']
+    health = run_json([*cargo, 'doctor'], cwd=ROOT)
+    for name in ('filmcraft', 'effectcraft', 'ffmpeg', 'ffprobe'):
+        if not health[name]['available']:
+            raise RuntimeError(f'{name} is unavailable ({health[name]["detail"]}). See docs/ENGINES.md.')
+    filmcraft = health['filmcraft']['path']
+    effectcraft = health['effectcraft']['path']
+    ffprobe = health['ffprobe']['path']
     if args.cutecube and not os.environ.get('CUTECUBE_MCP_URL'):
         try:
             urlopen('http://127.0.0.1:8791/api/instance', timeout=2).read()
@@ -80,30 +77,29 @@ def main():
                 'CuteCube is not running on 127.0.0.1:8791. Start it first with '
                 './scripts/dev-cutecube.sh, or set CUTECUBE_MCP_URL for another endpoint.'
             ) from error
-    run(['cargo', 'test', '--quiet'], cwd=ROOT, stdout=subprocess.DEVNULL)
+    run(['cargo', 'test', '--locked', '--quiet'], cwd=ROOT, stdout=subprocess.DEVNULL)
     results = []
 
     for preset, expected in EXPECTED.items():
         data = ROOT / '.cache' / 'acceptance' / preset
         env = os.environ.copy()
         env['CUTBOT_DATA_DIR'] = str(data)
-        command = ['cargo', 'run', '--quiet', '--', 'demo', '--preset', preset, '--name', f'Acceptance {preset}', '--title', 'CUTBOT']
+        command = [*cargo, 'demo', '--preset', preset, '--name', f'Acceptance {preset}', '--title', 'CUTBOT']
         use_cutecube = args.cutecube and preset == 'minecraft-fast'
         if use_cutecube:
             command.append('--cutecube')
-        completed = run(command, cwd=ROOT, env=env, capture_output=True)
-        manifest = json.loads(completed.stdout)
+        manifest = run_json(command, cwd=ROOT, env=env)
         assert manifest['status'] == 'ready', manifest
         project = Path(manifest['native']['filmcraft']['path']).parent
-        sequence = json.loads(run([filmcraft, '--project', project / 'timeline.fcproj', 'inspect', 'sequence'], capture_output=True).stdout)
+        sequence = run_json([filmcraft, '--project', project / 'timeline.fcproj', 'inspect', 'sequence'], cwd=ROOT)
         clips = [item for track in sequence['video'] + sequence['audio'] for item in track['items']]
         assert sequence['durationFrames'] == expected['frames'], (preset, sequence['durationFrames'])
         assert sequence['settings']['frame_rate'] == expected['rate'], (preset, sequence['settings']['frame_rate'])
         assert len(clips) == (6 if use_cutecube else 5), (preset, len(clips))
         assert manifest['revision'] == 2
-        assert len((project / 'operations.jsonl').read_text().splitlines()) == 1
-        assert json.loads((project / 'timeline.fcproj').read_text())['format'] == 'filmcraft.project'
-        assert json.loads((project / 'title.ecproj').read_text())['schema'] >= 1
+        assert len((project / 'operations.jsonl').read_text(encoding='utf-8').splitlines()) == 1
+        assert json.loads((project / 'timeline.fcproj').read_bytes())['format'] == 'filmcraft.project'
+        assert json.loads((project / 'title.ecproj').read_bytes())['schema'] >= 1
         verify_final(ffprobe, project / 'final.mp4', expected)
         assert verify_alpha(ffprobe, project / 'title-alpha.mov') == 4 * expected['rate']['num']
         if use_cutecube:
@@ -115,16 +111,17 @@ def main():
         if preset == 'cinematic':
             movie_hash = digest(project / 'title-alpha.mov')
             preview_hash = digest(project / 'preview.png')
-            run([effectcraft, '--project', project / 'title.ecproj', '--save', 'exec', 'layer.setText', '--params', '{"layer":"Title","text":"ROUNDTRIP"}', '--json'], capture_output=True)
-            synced = json.loads(run([
-                'cargo', 'run', '--quiet', '--', 'sync', '--project-id', manifest['id'], '--expected-revision', str(manifest['revision']),
-            ], cwd=ROOT, env=env, capture_output=True).stdout)
+            run([effectcraft, '--project', project / 'title.ecproj', '--save', 'exec', 'layer.setText', '--params', '{"layer":"Title","text":"ROUNDTRIP"}', '--json'], cwd=ROOT, stdout=subprocess.DEVNULL)
+            synced = run_json([
+                *cargo, 'sync', '--project-id', manifest['id'], '--expected-revision', str(manifest['revision']),
+            ], cwd=ROOT, env=env)
             assert synced['id'] == manifest['id'] and synced['revision'] == 3
             assert digest(project / 'title-alpha.mov') != movie_hash
             assert digest(project / 'preview.png') != preview_hash
             assert digest(project / 'history/revision-3/title-alpha.mov') == movie_hash
             verify_final(ffprobe, project / 'final.mp4', expected)
-            operations = [json.loads(line) for line in (project / 'operations.jsonl').read_text().splitlines()]
+            lines = (project / 'operations.jsonl').read_text(encoding='utf-8').splitlines()
+            operations = [json.loads(line) for line in lines]
             assert operations[-1]['kind'] == 'effectcraft.sync'
             results[-1]['roundtrip'] = True
 
@@ -134,6 +131,6 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (subprocess.CalledProcessError, AssertionError, RuntimeError, KeyError, ValueError) as error:
+    except (subprocess.CalledProcessError, AssertionError, OSError, RuntimeError, KeyError, ValueError) as error:
         print(f'VERIFICATION FAILED: {error}', file=sys.stderr)
         sys.exit(1)

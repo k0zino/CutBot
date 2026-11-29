@@ -19,7 +19,7 @@ use cutbot_harness::providers::{ModelRequest, RunBudget};
 use crate::{
     adapters::{filmcraft_live::{LiveError, TransportRequest}, photocraft, whisper}, app::AppState,
     covers::{self, CoverError}, domain::{Actor, AudioKind, Bootstrap, DemoRequest, MarkerRequest, ProjectTarget, StateError},
-    prompts::{self, PromptError}, subtitles::{self, SubtitleError},
+    handoffs, prompts::{self, PromptError}, subtitles::{self, SubtitleError},
 };
 
 #[derive(Clone, Copy)]
@@ -50,6 +50,8 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/api/projects/{project_id}/marker", post(add_marker))
         .route("/api/projects/{project_id}/open/{engine}", post(open_native))
         .route("/api/projects/{project_id}/artifact/{role}", get(artifact))
+        .route("/api/projects/{project_id}/handoff/{format}", get(handoff_file).post(prepare_handoff)
+            .layer(DefaultBodyLimit::max(4096)))
         .route("/api/projects/{project_id}/covers", get(list_covers).post(create_cover).layer(DefaultBodyLimit::max(4096)))
         .route("/api/projects/{project_id}/covers/{id}/open", post(open_cover).layer(DefaultBodyLimit::max(4096)))
         .route("/api/projects/{project_id}/covers/{id}/export", post(export_cover).layer(DefaultBodyLimit::max(4096)))
@@ -313,6 +315,35 @@ async fn artifact(
 ) -> Result<Response, AppError> {
     let path = state.artifact_path(project_id, &role).await?;
     file_response(request, path).await
+}
+
+async fn prepare_handoff(
+    State(state): State<Arc<AppState>>, Extension(writes): Extension<Arc<Semaphore>>,
+    Path((project_id, format)): Path<(Uuid, handoffs::Format)>,
+    Json(revision): Json<RevisionPrecondition>,
+) -> Result<impl IntoResponse, AppError> {
+    let target = ProjectTarget { project_id, expected_revision: revision.expected_revision };
+    let prepared = complete_write(writes, async move {
+        handoffs::prepare(&state.config, &state.store, target, format).await
+    }).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(prepared)))
+}
+
+async fn handoff_file(
+    State(state): State<Arc<AppState>>, Path((project_id, format)): Path<(Uuid, handoffs::Format)>,
+    Query(revision): Query<RevisionPrecondition>, request: Request<Body>,
+) -> Result<Response, AppError> {
+    let _guard = state.store.lock_reads().await?;
+    let target = ProjectTarget { project_id, expected_revision: revision.expected_revision };
+    let project = state.store.ready_project_at(target).await?;
+    let path = format.path(&state.store, &project)?;
+    let mut response = file_response(request, path).await?;
+    if response.status().is_success() {
+        let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{}\"", format.filename()))?;
+        response.headers_mut().insert(header::CONTENT_DISPOSITION, disposition);
+    }
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 async fn list_covers(State(state): State<Arc<AppState>>, Path(project_id): Path<Uuid>) -> Result<impl IntoResponse, AppError> {

@@ -13,6 +13,12 @@ const motion = { plan: null, choice: null };
 const promptBank = { items: null, selected: null, dirty: false, loading: false };
 const promptPurposes = { general: '通用', planning: '剪辑方案', subtitles: '字幕校对' };
 const assetNames = { gold_ingot: '金锭', diamond: '钻石', iron_ingot: '铁锭' };
+const handoffHints = {
+  premiere_xml: '在 Premiere Pro 中选择「文件 → 导入」。XML 引用原位置的素材，搬迁时需要重连。',
+  after_effects_aep: '在 After Effects 中打开 AEP。导出前会回读合成与图层，并列出转换限制。',
+  after_effects_alpha: '把已渲染的片头作为透明素材导入 After Effects。',
+  capcut_mp4: '把上次导出的成片导入剪映专业版或 CapCut，作为一个独立视频素材。',
+};
 const workspace = $('#projectView');
 const divider = $('#deskDivider');
 const nativeDesk = $('#nativeDesk');
@@ -1186,6 +1192,51 @@ $('#usePrompt').onclick = () => {
 };
 
 // Modal actions keep project and write context unchanged until the request finishes.
+const handoffDialog = $('#handoffDialog');
+const handoffFormat = $('#handoffFormat');
+const downloadHandoff = $('#downloadHandoff');
+const handoffReport = $('#handoffReport');
+
+function resetHandoff() {
+  downloadHandoff.hidden = handoffReport.hidden = true;
+  downloadHandoff.removeAttribute('href');
+  handoffReport.open = false;
+  $('#handoffWarnings').replaceChildren();
+  $('#handoffHint').textContent = handoffHints[handoffFormat.value];
+  notice('#handoffStatus');
+}
+
+$('#showHandoff').onclick = () => {
+  const project = state.data?.project;
+  if (project?.status !== 'ready') return;
+  $('#handoffProject').textContent = `${project.name} · R${project.revision}`;
+  resetHandoff();
+  handoffDialog.showModal();
+};
+handoffFormat.onchange = resetHandoff;
+$('#handoffForm').onsubmit = async event => {
+  event.preventDefault();
+  const project = state.data?.project;
+  if (project?.status !== 'ready') return;
+  const path = projectUrl(project, `handoff/${handoffFormat.value}`);
+  await work(async () => {
+    resetHandoff();
+    notice('#handoffStatus', '正在准备并验收交接文件…');
+    try {
+      const result = await post(path, { expected_revision: project.revision });
+      const warnings = $('#handoffWarnings');
+      warnings.replaceChildren(...result.warnings.map(warning => element('li', '', warning)));
+      handoffReport.hidden = !result.warnings.length;
+      downloadHandoff.href = `${path}?expected_revision=${project.revision}`;
+      downloadHandoff.download = result.filename;
+      downloadHandoff.hidden = false;
+      notice('#handoffStatus', `可以下载 ${result.filename}`);
+    } catch (error) {
+      notice('#handoffStatus', error.message, true);
+    }
+  }, handoffDialog);
+};
+
 for (const opener of document.querySelectorAll('[data-compose]')) opener.onclick = () => {
   notice('#composeStatus');
   $('#composeDialog').showModal();
@@ -1196,7 +1247,7 @@ $('#showEngineDownloads').onclick = () => {
   $('#enginesHeading').focus();
 };
 for (const closer of document.querySelectorAll('[data-close]')) closer.onclick = () => $(`#${closer.dataset.close}`).close();
-for (const dialog of [$('#composeDialog'), $('#importDialog'), $('#markerDialog'), $('#coverDialog')]) dialog.addEventListener('cancel', event => {
+for (const dialog of [$('#composeDialog'), $('#importDialog'), $('#markerDialog'), $('#coverDialog'), handoffDialog]) dialog.addEventListener('cancel', event => {
   if (state.busyDialog === dialog) event.preventDefault();
 });
 function renderMotionPlan() {

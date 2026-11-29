@@ -25,6 +25,7 @@
 - 已登记工程可从导出 MP4 取帧，在 PhotoCraft 修改独立图层，再回 CutBot 导出并检查 PNG；
 - 本机提示词库支持分类、搜索、保存、修改、删除和填入模型测试表单；操作本身不调用模型；
 - 工作台内可定位 FilmCraft 片段、写入审阅标记，以及修改受支持的 EffectCraft 片头文字并重渲；
+- 工作台支持向 Premiere Pro 交付 FCP 7 XML，向 After Effects 交付 AEP 或透明 MOV，向剪映专业版 / CapCut 交付 MP4；
 - 协作面板跟踪当前工程已提交的 revision，区分人工、系统和外部 Agent（MCP），显示标记位置和片头文字前后对比；
 - CLI、自动验收脚本与整数时间测试；
 - 多 Provider 模型接入：OpenAI、Anthropic、Gemini、Azure、Vertex、OpenAI-compatible、Ollama，以及可选 Bedrock；
@@ -61,13 +62,13 @@ npm --prefix desktop start
 
 Electron 打开独立窗口，自动启动 Rust 核心；不用另开浏览器或运行 `serve`。开发版沿用仓库的 `data/` 和引擎配置。关窗后停止本地服务，已经接受的原生写入会先完成。
 
-桌面和浏览器共用无框架的 HTML/CSS/JS。标题栏和偏好设置参考 Adwaita 的布局，不依赖 GTK。Linux 将原生窗口按钮放进同一标题行；macOS 和 Windows 保留平台原生窗口框，目前尚未验收其安装包和引擎链路。
+桌面和浏览器共用无框架的 HTML/CSS/JS。标题栏和偏好设置参考 Adwaita 的布局，不依赖 GTK。Linux 将原生窗口按钮放进同一标题行，macOS 和 Windows 保留平台原生窗口框。Windows x64 已验收解包版和原生样片出片，官方 MSI 安装流程及 macOS 打包仍待验证。
 
 ```bash
 npm --prefix desktop run pack
 ```
 
-打包产物在 `target/desktop/CutBot-linux-x64/`（目录名称随平台和架构变化）。已有可信的官方 Electron ZIP 时，可设置 `ELECTRON_ZIP_DIR` 指向其所在目录，避免打包时重复下载。包内包含 Electron 和 Rust 核心，仍需单独安装 FFmpeg、FFprobe 和剪辑引擎。Linux 新装默认使用 `~/CutBot/workspace`，已存在的旧工作区不移动；其他平台按 Electron 用户数据目录。设置 `CUTBOT_ROOT` 可沿用指定工作区，`CUTBOT_DATA_DIR` 可单独指定数据目录。Linux 需要系统支持 Chromium 沙箱：若发行版限制用户命名空间，需从可信安装目录正确安装 Electron 的沙箱 helper，不要关闭沙箱。
+打包产物在 `target/desktop/`，Windows x64 对应 `CutBot-win32-x64/`。打包使用的 Electron 缓存和临时目录也在 `target/` 下。已有可信的官方 Electron ZIP 时，可设置 `ELECTRON_ZIP_DIR` 指向其所在目录，避免打包时重复下载。包内包含 Electron 和 Rust 核心，仍需单独安装 FFmpeg、FFprobe 和剪辑引擎。Linux 新装默认使用 `~/CutBot/workspace`，已存在的旧工作区不移动；其他平台按 Electron 用户数据目录。设置 `CUTBOT_ROOT` 可沿用指定工作区，`CUTBOT_DATA_DIR` 可单独指定数据目录。Linux 需要系统支持 Chromium 沙箱：若发行版限制用户命名空间，需从可信安装目录正确安装 Electron 的沙箱 helper，不要关闭沙箱。
 
 ### 启动浏览器版（可选）
 
@@ -81,6 +82,10 @@ cargo run -- serve --port 8787
 ### 可选：制作视频封面
 
 在工作台的导出 MP4 停到想用的一帧，点监视器下的「封面」。填写标题后生成带独立底图、渐变和文字的 `.pcraft`。可在 PhotoCraft 加工或嵌入自己的素材，保存关闭后回 CutBot 点「更新 PNG」。不用模型，不改动原视频或时间线。[封面用法与 AI / 参考风格的后续设计](docs/COVERS.md)。
+
+### 可选：交接到其他剪辑软件
+
+打开工程后，在时间线工具栏点「编辑器交接」，选择目标和格式并准备下载。Premiere Pro 使用 FCP 7 XML 导入时间线，素材链接仍指向原位置。After Effects 可打开通过回读的 AEP，或导入渲染后的透明 MOV。剪映专业版 / CapCut 导入 MP4 作为单个成片素材。界面会显示引擎返回的转换限制，过期 revision 的交接请求会被拒绝。
 
 ### 可选：配置本机字幕转写
 
@@ -207,6 +212,8 @@ python3 scripts/verify-providers.py
 python3 scripts/verify-mcp.py
 python3 scripts/verify-projects.py
 python3 scripts/verify-demo.py --cutecube
+# 先 cargo build --locked，再验收 XML、AEP、透明 MOV 与 MP4
+python3 scripts/verify-handoffs.py
 # 先 cargo build；FilmCraft bridge 验收需要原生桌面环境
 python3 scripts/verify-filmcraft-live.py
 python3 scripts/verify-motion.py --cutecube

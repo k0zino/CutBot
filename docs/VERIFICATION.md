@@ -34,6 +34,15 @@ python3 scripts/verify-subtitles.py
 
 脚本可重复运行，生成与写入测试均用 `.cache/` 下的隔离目录，不覆盖正式 Demo 或用户工程。原生 MCP 检查可只读使用现有工程。
 
+## Windows x64 与编辑器交接
+
+- Windows 11 x64 使用 Rust 1.100.1 GNU 与 Node.js 22.23.1，`cargo check --locked`、47 项 Rust 测试和 3 项桌面核心测试通过。Electron 45.5.0 解包版能打开工作台、进入交接窗口并准备 MP4 下载。打包产物、缓存及临时目录在 `target/`。
+- 官方 FilmCraft 0.20.1、EffectCraft 0.25.1、PhotoCraft 0.23.1 便携版放入隔离的 MSI 默认目录布局。无需给引擎配置 `PATH` 或手工覆盖，`doctor` 都报告 `native_install`。使用 FFmpeg / FFprobe 9.1 验收三样片的 180 / 180 / 144 帧、AAC、透明片头和片头回同步；PhotoCraft 也通过第 150 帧取帧和 PNG R2 验收。
+- `python scripts/verify-handoffs.py` 验证四种文件的下载、过期 revision 拒绝，以及交接前后原生工程、日志与媒体的字节一致性。XML 和 AEP 由对应引擎回读，MOV 和 MP4 来自已验收的渲染。
+- Premiere Pro 26.3.2 导入 XML 后打开了 6 秒的多轨序列。PR 导出回传 XML，FilmCraft 回读到 24 fps、144 帧、4 个已链接素材及相同的 5 个片段边界，转换报告列出 3 个被跳过的效果条目。
+- After Effects 26.3 打开 AEP，读到 960×540、24 fps、4 秒的 `CutBot Title` 合成及两个独立文字图层。AE 另存后的回传文件通过 EffectCraft 预检，报告 6 个发光选项和 2 处文字样式存在转换损失。
+- 剪映专业版 11.5.0 的交付文件通过 MP4 下载和媒体验收。剪映应用内的草稿导入仍待验证。
+
 ## 三引擎实测
 
 CuteCube 免费模板 `#34 物品依次浮现` 经 MCP 生成：

@@ -113,6 +113,7 @@
                 </div>
                 <div class="desk-actions">
                   <button type="button" id="showMarker" class="button compact text-button" data-lock aria-controls="markerDialog" aria-haspopup="dialog"><svg class="icon"><use href="#i-marker"/></svg>添加标记</button>
+                  <button type="button" id="showHandoff" class="button compact text-button" data-lock aria-controls="handoffDialog" aria-haspopup="dialog">编辑器交接</button>
                   <button id="reloadNative" type="button" class="tool" data-lock title="重新读取原生工程" aria-label="重新读取原生工程"><svg class="icon"><use href="#i-refresh"/></svg></button>
                 </div>
               </header>
@@ -308,6 +309,30 @@
         <p id="markerStatus" class="notice" role="status" hidden></p>
       </div>
       <footer class="dialog-footer"><button type="button" id="usePlayhead" class="button text-button" data-lock>用播放位置</button><button type="submit" id="addMarker" class="button primary" data-lock>写入工程</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="handoffDialog" class="dialog" aria-labelledby="handoffHeading">
+    <header class="dialog-header"><div><h2 id="handoffHeading">编辑器交接</h2><p id="handoffProject"></p></div><button type="button" data-close="handoffDialog" class="tool" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <form id="handoffForm">
+      <div class="dialog-body stack">
+        <label>目标与格式<select id="handoffFormat" aria-describedby="handoffHint" autofocus data-lock>
+          <option value="premiere_xml">Premiere Pro · FCP 7 XML</option>
+          <option value="after_effects_aep">After Effects · 可编辑 AEP</option>
+          <option value="after_effects_alpha">After Effects · 透明 ProRes MOV</option>
+          <option value="capcut_mp4">剪映专业版 / CapCut · MP4</option>
+        </select></label>
+        <p id="handoffHint" class="hint"></p>
+        <p id="handoffStatus" class="notice" role="status" hidden></p>
+        <details id="handoffReport" class="advanced" hidden>
+          <summary>转换报告</summary>
+          <ul id="handoffWarnings" class="handoff-warnings"></ul>
+        </details>
+      </div>
+      <footer class="dialog-footer">
+        <button type="submit" class="button secondary" id="prepareHandoff" data-lock>准备文件</button>
+        <a id="downloadHandoff" class="button primary" download hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载</a>
+      </footer>
     </form>
   </dialog>
 

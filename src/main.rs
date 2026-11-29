@@ -5,6 +5,7 @@ mod config;
 mod covers;
 mod domain;
 mod engines;
+mod handoffs;
 mod mcp;
 mod motion;
 mod presets;
