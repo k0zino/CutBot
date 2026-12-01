@@ -157,8 +157,12 @@ pub enum StateError {
     InvalidEditBatch(&'static str),
     #[error("QA job {0} not found")]
     QaJobNotFound(Uuid),
+    #[error("render job {0} not found")]
+    RenderJobNotFound(Uuid),
     #[error("invalid QA request: check the revision and timeout (1 to 900 seconds)")]
     InvalidQaRequest,
+    #[error("invalid render request: check the revision and timeout (1 to 7200 seconds)")]
+    InvalidRenderRequest,
     #[error("invalid moment search: {0}")]
     InvalidMomentSearch(&'static str),
     #[error("CutBot data directory is busy; another operation holds the project lock")]
@@ -177,7 +181,9 @@ impl StateError {
             Self::IdempotencyConflict => "idempotency_conflict",
             Self::InvalidEditBatch(_) => "invalid_edit_batch",
             Self::QaJobNotFound(_) => "qa_job_not_found",
+            Self::RenderJobNotFound(_) => "render_job_not_found",
             Self::InvalidQaRequest => "invalid_qa_request",
+            Self::InvalidRenderRequest => "invalid_render_request",
             Self::InvalidMomentSearch(_) => "invalid_moment_search",
             Self::Busy => "data_busy",
             Self::AudioInUse { .. } => "audio_in_use",

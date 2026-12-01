@@ -94,6 +94,10 @@ cargo run -- serve --port 8787
 
 打开工程后，在「原生工程」点「技术验收」。可选择一份字幕审阅记录，再开始检查离线素材、成片规格、Alpha、响度、字幕边界和导出警告。队列保留任务状态、报告和取消请求。重启服务时，未完成的任务沿用原超时期限，已测过的相同成片可复用响度结果。
 
+在 FilmCraft 工程卡片中点「重渲成片」，从已保存的 `.fcproj` 重新生成预览和 MP4。任务会暂存并验收媒体，再核对工程 revision 和输入指纹后发布。发布前可取消。服务重启时可复用已验收的暂存媒体，发布后旧产物归档到 `history/revision-*`。
+
+HTTP 用 `POST /api/projects/{project_id}/render-jobs` 提交 `expected_revision`，可选 `timeout_seconds`，默认 900 秒。用同一路径的 GET 读取最近一次重渲，或在路径中加任务 ID 查询任务。向任务的 `/cancel` 提交 POST 可请求取消。成功回执包含已发布的 revision 和操作 ID。
+
 「导出清单」下载当前工程、素材引用和操作日志的 JSON 包。原生工程和媒体可从相应的下载入口分开保存。CLI 可执行同样的操作：
 
 ```bash
@@ -269,5 +273,5 @@ python3 scripts/verify-subtitles.py
 - 当前 Provider 使用非流式生成；Bedrock 初版仅开放文本 Converse，Vertex 的短期 OAuth token 由部署环境提供；
 - 风格预设目前驱动画布、时长、标题、动效与音频增益，还不是完整剪辑决策语言；
 - 音频库尚未实现响度、BPM、波形、版权信息和向量检索；
-- SQLite 管理工程索引和技术验收队列。工程清单及审计日志继续以 JSON/JSONL 保存，原生渲染任务待接入持久队列。
+- SQLite 管理工程索引及技术验收、FilmCraft 重渲任务。工程清单和审计日志使用 JSON/JSONL。动效回同步、首次成片与长素材分析的队列恢复仍在路线图中。
 - FilmCraft、EffectCraft 都处于快速发展阶段，应通过 CLI/MCP 隔离版本变化，不要直接手改其工程 JSON。

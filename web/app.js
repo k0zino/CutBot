@@ -515,6 +515,14 @@ function renderNative(project) {
       row.append(actions);
     }
     card.append(row);
+    if (artifact && engine === 'filmcraft') {
+      const controls = element('div', 'native-bottom');
+      const render = button('重渲成片', 'button compact text-button', () => openJobDialog('render-jobs'), 'refresh');
+      render.setAttribute('aria-haspopup', 'dialog');
+      render.setAttribute('aria-controls', 'qaDialog');
+      controls.append(render);
+      card.append(controls);
+    }
     if (artifact && engine === 'effectcraft') {
       const controls = element('div', 'native-bottom');
       if (project.artifacts.some(file => file.role === 'effectcraft_highlight')) {
@@ -1240,12 +1248,17 @@ function showQaJob(project, job) {
   qaJob = job;
   const running = job && ['queued', 'running'].includes(job.state);
   const report = job?.report;
+  const render = project.route === 'render-jobs';
   qaStart.disabled = !!running;
   qaSubtitle.disabled = !!running;
-  qaCancel.hidden = !running;
+  qaCancel.hidden = !running || job?.publishing === true;
   qaCancel.disabled = job?.cancel_requested === true;
-  const statuses = { queued: '等待验收', running: '正在验收', failed: '验收任务失败', cancelled: '任务已取消', timed_out: '任务超时' };
-  const status = report ? (report.passed ? '验收通过' : '验收发现问题') : statuses[job?.state];
+  const statuses = {
+    queued: render ? '等待重渲' : '等待验收',
+    running: job?.publishing ? '正在发布成片' : render ? '正在重渲并验收成片' : '正在验收',
+    failed: render ? '重渲失败' : '验收任务失败', cancelled: '任务已取消', timed_out: '任务超时',
+  };
+  const status = report ? (render ? `已发布 R${report.revision}` : report.passed ? '验收通过' : '验收发现问题') : statuses[job?.state];
   notice('#qaStatus', job ? `R${job.request.expected_revision} · ${job.cancel_requested && running ? '正在取消' : status || '正在读取'}${job.error ? ` · ${job.error}` : ''}` : '',
     job?.state === 'failed' || job?.state === 'timed_out' || report?.passed === false);
   $('#qaChecks').replaceChildren(...(report?.checks || []).map(check => {
@@ -1254,11 +1267,27 @@ function showQaJob(project, job) {
     return details;
   }));
   if (running) qaTimer = setTimeout(() => pollQa(project, job.id), 750);
+  if (render && report && report.revision > project.revision && state.data?.project?.id === project.id) {
+    qaStart.disabled = true;
+    void work(async () => {
+      try {
+        await loadWorkspace(project.id);
+        if (qaDialog.open && qaProject === project) {
+          project.revision = state.data.project.revision;
+          $('#qaProject').textContent = `${project.name} · R${project.revision}`;
+        }
+      } catch (error) {
+        if (qaDialog.open && qaProject === project) notice('#qaStatus', error.message, true);
+      } finally {
+        if (qaDialog.open && qaProject === project) qaStart.disabled = false;
+      }
+    });
+  }
 }
 
 async function pollQa(project, id) {
   if (!qaDialog.open || qaProject !== project) return;
-  try { showQaJob(project, await api(projectUrl(project, `qa/${id}`))); }
+  try { showQaJob(project, await api(projectUrl(project, `${project.route}/${id}`))); }
   catch (error) {
     if (qaDialog.open && qaProject === project) {
       notice('#qaStatus', error.message, true);
@@ -1267,31 +1296,40 @@ async function pollQa(project, id) {
   }
 }
 
-$('#showQa').onclick = async () => {
+async function openJobDialog(route) {
   const active = state.data?.project;
-  if (!active || qaDialog.open) return;
-  const project = { id: active.id, name: active.name, revision: active.revision };
+  if (!active || state.busy || qaDialog.open) return;
+  const project = { id: active.id, name: active.name, revision: active.revision, route };
+  const render = route === 'render-jobs';
   qaProject = project;
+  $('#qaHeading').textContent = render ? '重渲成片' : '技术验收';
+  qaStart.textContent = render ? '开始重渲' : '开始验收';
+  $('#qaSubtitleField').hidden = render;
   qaSubtitle.replaceChildren(new Option('本次跳过字幕检查', ''));
   $('#qaProject').textContent = `${project.name} · R${project.revision}`;
   qaDialog.showModal();
   showQaJob(project, null);
   qaStart.disabled = true;
-  const [latest, reviews] = await Promise.allSettled([api(projectUrl(project, 'qa')), api('/api/subtitles')]);
+  const [latest, reviews] = await Promise.allSettled([
+    api(projectUrl(project, route)),
+    render ? Promise.resolve({ reviews: [] }) : api('/api/subtitles'),
+  ]);
   if (!qaDialog.open || qaProject !== project) return;
   if (reviews.status === 'fulfilled') for (const review of reviews.value.reviews) {
     qaSubtitle.add(new Option(review.name, review.id));
   }
   showQaJob(project, latest.status === 'fulfilled' ? latest.value : null);
   if (latest.status === 'rejected') notice('#qaStatus', latest.reason.message, true);
-};
+}
+
+$('#showQa').onclick = () => openJobDialog('qa');
 
 qaStart.onclick = async () => {
   const project = qaProject;
   qaStart.disabled = true;
-  try { showQaJob(project, await post(projectUrl(project, 'qa'), {
-    expected_revision: project.revision, subtitle_id: qaSubtitle.value || null,
-  })); } catch (error) {
+  const request = { expected_revision: project.revision };
+  if (project.route === 'qa') request.subtitle_id = qaSubtitle.value || null;
+  try { showQaJob(project, await post(projectUrl(project, project.route), request)); } catch (error) {
     if (qaDialog.open && qaProject === project) {
       qaStart.disabled = false;
       notice('#qaStatus', error.message, true);
@@ -1303,7 +1341,7 @@ qaCancel.onclick = async () => {
   const [project, job] = [qaProject, qaJob];
   if (!job) return;
   qaCancel.disabled = true;
-  try { showQaJob(project, await post(projectUrl(project, `qa/${job.id}/cancel`))); }
+  try { showQaJob(project, await post(projectUrl(project, `${project.route}/${job.id}/cancel`))); }
   catch (error) {
     if (qaDialog.open && qaProject === project) {
       qaCancel.disabled = false;

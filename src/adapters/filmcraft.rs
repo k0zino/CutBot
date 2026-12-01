@@ -1,6 +1,7 @@
 use std::{collections::{BTreeMap, HashSet}, path::Path};
 
 use anyhow::Context;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
@@ -36,6 +37,7 @@ pub struct FilmCraftOutput {
     pub highlight: Option<Value>,
 }
 
+#[derive(Deserialize, Serialize)]
 pub struct ExportAudit {
     warning_count: Option<usize>,
     offline_media_count: Option<usize>,

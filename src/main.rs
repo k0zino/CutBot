@@ -16,7 +16,8 @@ mod native_state;
 mod presets;
 mod prompts;
 mod qa;
-mod qa_jobs;
+mod jobs;
+mod timeline_render;
 mod store;
 mod subtitles;
 mod time;
@@ -132,7 +133,7 @@ async fn main() -> anyhow::Result<()> {
         let target = ProjectTarget { project_id: args[1].parse()?, expected_revision: args[2].parse()? };
         let subtitle = args.get(3).map(|id| id.parse()).transpose()?;
         let state = AppState::new(config).await?;
-        let report = tokio::time::timeout(std::time::Duration::from_secs(qa_jobs::DEFAULT_TIMEOUT), qa::inspect(&state, target, subtitle)).await??;
+        let report = tokio::time::timeout(std::time::Duration::from_secs(jobs::DEFAULT_TIMEOUT), qa::inspect(&state, target, subtitle)).await??;
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
@@ -166,7 +167,7 @@ async fn main() -> anyhow::Result<()> {
         .or_else(|| std::env::var("CUTBOT_PORT").ok()?.parse().ok()).unwrap_or(8787);
     let state = AppState::new(config).await?;
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
-    tokio::spawn(qa_jobs::worker(state.clone()));
+    tokio::spawn(jobs::worker(state.clone()));
     println!("CutBot harness → http://{}", listener.local_addr()?);
     println!("root → {}", state.config.root.display());
     println!("data → {}", state.config.data_dir.display());
@@ -184,7 +185,7 @@ async fn serve_desktop(config: Config) -> anyhow::Result<()> {
     key.set_sensitive(true);
     let state = AppState::new(config).await?;
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-    tokio::spawn(qa_jobs::worker(state.clone()));
+    tokio::spawn(jobs::worker(state.clone()));
     let writes = Arc::new(Semaphore::new(1));
     let router = api::router(state, writes.clone(), Some(key));
     println!("CUTBOT_DESKTOP_READY {}", listener.local_addr()?.port());

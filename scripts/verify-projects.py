@@ -258,6 +258,53 @@ def verify_media_proxy(base, env, project):
     assert request(base, prefix + '/revision') == {'revision': project['revision']}
 
 
+def verify_durable_render(base, env, project):
+    project_id = project['id']
+    scope = f'/api/projects/{project_id}'
+    route = scope + '/render-jobs'
+    assert request(base, route) is None
+    body = {'expected_revision': project['revision']}
+    stale = request(base, route, method='POST', body={'expected_revision': project['revision'] - 1}, expect=409)
+    assert stale['code'] == 'revision_conflict'
+    directory = Path(project['native']['filmcraft']['path']).parent
+    native_files = {name: (directory / name).read_bytes() for name in ['timeline.fcproj', 'title.ecproj', 'title-alpha.mov']}
+    published_files = {name: (directory / name).read_bytes() for name in ['preview.png', 'final.mp4']}
+    accepted = request(base, route, method='POST', body=body, expect=202)
+    assert accepted['kind'] == 'timeline_render'
+    request(base, scope + '/qa/' + accepted['id'], expect=404)
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        job = request(base, route + '/' + accepted['id'])
+        if job['state'] not in ('queued', 'running'):
+            break
+        time.sleep(0.15)
+    else:
+        raise AssertionError('Timeline render did not finish')
+    assert job['state'] == 'succeeded', job
+    receipt = job['report']
+    revision = project['revision'] + 1
+    assert receipt['project_id'] == project_id and receipt['revision'] == revision
+    assert receipt['native_revision'] == hashlib.sha256(native_files['timeline.fcproj']).hexdigest()
+    assert request(base, route)['id'] == job['id']
+    assert request(base, route + '/' + job['id'] + '/cancel', method='POST')['state'] == 'succeeded'
+    updated = request(base, '/api/bootstrap?' + urlencode({'project_id': project_id}))
+    renders = [op for op in updated['operations'] if op['kind'] == 'timeline.render']
+    matching = [op for op in renders if op['payload'].get('job_id') == job['id']]
+    assert len(matching) == 1 and matching[0]['id'] == receipt['operation_id']
+    assert updated['project']['revision'] == revision
+    assert all((directory / name).read_bytes() == media for name, media in native_files.items())
+    assert all((Path(receipt['history']) / name).read_bytes() == media for name, media in published_files.items())
+    export = Path(receipt['export'])
+    assert export == directory / 'final.mp4'
+    ffprobe = os.environ.get('FFPROBE', 'ffprobe')
+    streams = json.loads(subprocess.check_output([
+        ffprobe, '-v', 'error', '-show_entries', 'stream=codec_type,codec_name,nb_frames,avg_frame_rate',
+        '-of', 'json', str(export),
+    ]))['streams']
+    assert any(s['codec_type'] == 'video' and s['nb_frames'] == '180' and s['avg_frame_rate'] == '30/1' for s in streams)
+    assert any(s['codec_type'] == 'audio' and s['codec_name'] == 'aac' for s in streams)
+
+
 def verify(base, env):
     health = request(base, '/api/health')['cutecube']
     assert health['configured'] and not health['available'] and health['status'] == 'unchecked'
@@ -398,6 +445,7 @@ def verify(base, env):
     verify_edit_batch(base, env, a, b, operation['revision'])
     verify_quality(base, env, b)
     verify_media_proxy(base, env, b)
+    verify_durable_render(base, env, b)
 
 
 def main():
@@ -433,7 +481,8 @@ def main():
                       'verified_edit_batches_and_idempotent_receipts': True,
                       'sqlite_project_catalog_and_export': True, 'headless_mcp_matches_native_readback': True,
                       'external_native_revision_detected': True, 'queued_native_and_media_qa': True,
-                      'content_addressed_media_proxy': True, 'bounded_moment_search': True}, indent=2))
+                      'content_addressed_media_proxy': True, 'bounded_moment_search': True,
+                      'durable_timeline_render': True}, indent=2))
 
 
 if __name__ == '__main__':

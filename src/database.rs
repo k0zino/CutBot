@@ -8,7 +8,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Clone)]
 pub struct Database {
@@ -104,6 +104,16 @@ impl Database {
                      );
                      CREATE INDEX qa_jobs_pending ON qa_jobs (state, created_at_ms);
                      CREATE TABLE qa_audio_cache (key TEXT PRIMARY KEY NOT NULL, result TEXT NOT NULL);",
+                )?;
+            }
+            if version < 3 {
+                transaction.execute_batch(
+                    "ALTER TABLE qa_jobs RENAME TO project_jobs;
+                     ALTER TABLE project_jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'qa'
+                         CHECK (kind IN ('qa','timeline_render'));
+                     ALTER TABLE project_jobs ADD COLUMN native_revision TEXT;
+                     ALTER TABLE project_jobs ADD COLUMN publishing INTEGER NOT NULL DEFAULT 0;
+                     CREATE INDEX project_jobs_by_kind ON project_jobs (project_id, kind, created_at_ms);",
                 )?;
             }
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
