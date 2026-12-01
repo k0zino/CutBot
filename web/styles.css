@@ -389,6 +389,7 @@ summary.settings-row:hover { background: var(--hover); }
 .dialog-header p { margin-top: 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .dialog-body { padding: 14px 16px; }
 .dialog-body .notice { margin: 0; }
+#qaChecks .advanced pre { max-height: 140px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 6px; }
 .handoff-warnings { margin: 6px 0 0; padding: 0 0 0 20px; font-size: 12px; overflow-wrap: anywhere; }
 .handoff-warnings li + li { margin-top: 6px; }
 #showEngineDownloads { margin-top: 6px; }

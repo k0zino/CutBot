@@ -109,6 +109,10 @@ function updateControls() {
   $('#refreshSettings').disabled = locked;
   const required = [['filmcraft', 'FilmCraft CLI'], ['effectcraft', 'EffectCraft CLI'], ['ffmpeg', 'FFmpeg'], ['ffprobe', 'FFprobe']];
   const missing = state.data ? required.filter(([key]) => !state.data.health[key].available).map(([, name]) => name) : [];
+  const needsSetup = missing.length > 0 && !state.data.projects.length;
+  $('#emptySetup').hidden = !needsSetup;
+  $('#emptyProjectHint').hidden = needsSetup;
+  $('#emptySetupRequirements').textContent = missing.length ? `生成样片需要先安装 ${missing.join('、')}。` : '';
   $('#composeDependencies').hidden = !missing.length;
   $('#composeRequirements').textContent = missing.length ? `生成样片需要 ${missing.join('、')}。安装后请重新打开 CutBot。` : '';
   $('#generate').disabled = locked || !state.preset || !!missing.length || (!!$('#motionScene').value && !motion.choice);
@@ -251,6 +255,8 @@ function renderProjects() {
   revision.textContent = `R${project.revision}`;
   revision.title = `已提交版本 R${project.revision}`;
   video.dataset.projectId = project.id;
+  $('#downloadProjectPackage').href = projectUrl(project, 'package');
+  $('#downloadProjectPackage').download = `${project.id}.cutbot.json`;
   const exportRevision = operations.findLast(operation => renderKinds.has(operation.kind))?.revision ?? project.revision;
   video.dataset.exportRevision = exportRevision;
   const file = projectUrl(project, `artifact/preview_video?v=${exportRevision}`);
@@ -311,7 +317,8 @@ async function loadNativeView(force = false) {
   if (state.page !== 'studio' || project?.status !== 'ready') return;
   const engine = desk.engine;
   const session = engine === 'filmcraft' ? live.session : null;
-  const key = session ? liveTimelineKey(session.status) : `${project.id}/${project.revision}/${engine}`;
+  const key = session ? liveTimelineKey(session.status)
+    : `${project.id}/${project.revision}/${engine}/${state.data.native_revisions?.[engine] || ''}`;
   if (!force && desk.key === key) return;
   const ticket = ++desk.request;
   desk.pending.add(ticket);
@@ -354,7 +361,7 @@ async function loadNativeView(force = false) {
       const latest = session ? null : state.data.operations.at(-1);
       desk.timeline = drawTimeline($('#timeline'), seq, {
         element, icon, names, seconds: secondsFromTicks, seek: seekToTicks,
-        agentMarkers: operations.filter(op => op.kind === 'timeline.marker.add' && op.payload?.result).map(op => op.payload.result),
+        agentMarkers: operations.flatMap(operation => operationMarkers(operation, seq.id)),
         agentTitle: latest?.actor === 'ai' && latest.kind === 'effectcraft.title.edit',
         select: description => { $('#timelineSelection').textContent = description; },
       });
@@ -381,6 +388,15 @@ async function loadNativeView(force = false) {
 
 function activityMessage(message = activity.following ? '' : '已暂停自动刷新') { notice('#activityHint', message); }
 
+function operationMarkers(operation, sequenceId) {
+  if (operation.kind === 'timeline.marker.add' && operation.payload?.result) return [operation.payload.result];
+  if (operation.kind === 'timeline.marker.batch' && Array.isArray(operation.payload?.results)
+      && (sequenceId === undefined || sequenceId === operation.payload.request?.sequence_id)) {
+    return operation.payload.results;
+  }
+  return [];
+}
+
 function renderActivity() {
   const operations = state.data?.operations || [];
   const rows = operations.slice().reverse().filter(op => activity.actor === 'all' || activity.actor === op.actor).map(operation => {
@@ -404,9 +420,9 @@ function renderActivity() {
         $('#effectDesk').scrollIntoView({ block: 'nearest' });
       }, 'motion'));
     }
-    const marker = operation.kind === 'timeline.marker.add' ? operation.payload?.result : null;
-    if (marker && Number.isSafeInteger(marker.start) && marker.start >= 0) {
-      row.append(button(`定位 ${secondsFromTicks(marker.start)}s`, 'button compact text-button operation-link', async () => {
+    for (const marker of operationMarkers(operation)) {
+      if (!Number.isSafeInteger(marker.start) || marker.start < 0) continue;
+      const locate = button(`定位 ${secondsFromTicks(marker.start)}s`, 'button compact text-button operation-link', async () => {
         const session = live.session;
         if (session && (operation.revision > session.status.base_revision || !session.sequence?.markers?.some(pin => pin.id === marker.id && pin.start === marker.start))) {
           showExport('当前会话副本不含这条已提交的标记，已切到导出 MP4。', false, false);
@@ -418,7 +434,10 @@ function renderActivity() {
           desk.marker = null;
         }
         $('#timeline').scrollIntoView({ block: 'nearest' });
-      }, 'marker'));
+      }, 'marker');
+      locate.title = marker.name;
+      locate.setAttribute('aria-label', `定位标记 ${marker.name}，${secondsFromTicks(marker.start)} 秒`);
+      row.append(locate);
     }
     return row;
   });
@@ -432,7 +451,7 @@ async function followProject() {
       || project?.status !== 'ready' || document.querySelector('dialog[open]') || !$('#editTitleForm').hidden) return;
   activity.polling = true;
   try {
-    const { revision } = await api(projectUrl(project, 'revision'));
+    const { revision, native_revisions: native } = await api(projectUrl(project, 'revision?native=true'));
     if (!activity.following || state.busy || state.page !== 'studio' || state.data.project !== project
         || !$('#editTitleForm').hidden || document.querySelector('dialog[open]')) return;
     if (revision === null) { activityMessage('本机工程有写入，等待提交…'); return; }
@@ -443,7 +462,19 @@ async function followProject() {
         const agent = newOps.findLast(op => op.actor === 'ai');
         activityMessage(agent ? `Agent 已提交 R${agent.revision}` : `已读取 R${state.data.project.revision}`);
       });
-    } else if ($('#activityHint').textContent.includes('等待提交') || $('#activityHint').textContent === '暂无法跟踪，稍后重试') activityMessage();
+    } else {
+      const previous = state.data.native_revisions;
+      state.data.native_revisions = native;
+      const changed = previous && native ? ['filmcraft', 'effectcraft']
+        .filter(engine => previous[engine] !== native[engine]) : [];
+      if (changed.length) {
+        const names = changed.map(engine => engine === 'filmcraft' ? 'FilmCraft' : 'EffectCraft').join('、');
+        activityMessage(`检测到 ${names} 原件变化`);
+        await loadNativeView();
+      } else if ($('#activityHint').textContent.includes('等待提交') || $('#activityHint').textContent === '暂无法跟踪，稍后重试') {
+        activityMessage();
+      }
+    }
   } catch { activityMessage('暂无法跟踪，稍后重试'); }
   finally { activity.polling = false; }
 }
@@ -1192,6 +1223,97 @@ $('#usePrompt').onclick = () => {
 };
 
 // Modal actions keep project and write context unchanged until the request finishes.
+const qaDialog = $('#qaDialog');
+const qaSubtitle = $('#qaSubtitle');
+const qaStart = $('#startQa');
+const qaCancel = $('#cancelQa');
+const qaLabels = {
+  native_timeline: '原生时间线', offline_media: '离线素材', video_export: '成片规格',
+  alpha: '透明通道', loudness: '响度', subtitle_boundaries: '字幕边界', export_warnings: '导出警告',
+};
+const qaOutcomes = { pass: '通过', warning: '有警告', error: '有问题', skipped: '已跳过' };
+let qaProject = null, qaJob = null, qaTimer;
+
+function showQaJob(project, job) {
+  if (!qaDialog.open || qaProject !== project) return;
+  clearTimeout(qaTimer);
+  qaJob = job;
+  const running = job && ['queued', 'running'].includes(job.state);
+  const report = job?.report;
+  qaStart.disabled = !!running;
+  qaSubtitle.disabled = !!running;
+  qaCancel.hidden = !running;
+  qaCancel.disabled = job?.cancel_requested === true;
+  const statuses = { queued: '等待验收', running: '正在验收', failed: '验收任务失败', cancelled: '任务已取消', timed_out: '任务超时' };
+  const status = report ? (report.passed ? '验收通过' : '验收发现问题') : statuses[job?.state];
+  notice('#qaStatus', job ? `R${job.request.expected_revision} · ${job.cancel_requested && running ? '正在取消' : status || '正在读取'}${job.error ? ` · ${job.error}` : ''}` : '',
+    job?.state === 'failed' || job?.state === 'timed_out' || report?.passed === false);
+  $('#qaChecks').replaceChildren(...(report?.checks || []).map(check => {
+    const details = element('details', 'advanced');
+    details.append(element('summary', '', `${qaLabels[check.code]} · ${qaOutcomes[check.outcome]}`), element('pre', '', JSON.stringify(check.details, null, 2)));
+    return details;
+  }));
+  if (running) qaTimer = setTimeout(() => pollQa(project, job.id), 750);
+}
+
+async function pollQa(project, id) {
+  if (!qaDialog.open || qaProject !== project) return;
+  try { showQaJob(project, await api(projectUrl(project, `qa/${id}`))); }
+  catch (error) {
+    if (qaDialog.open && qaProject === project) {
+      notice('#qaStatus', error.message, true);
+      qaTimer = setTimeout(() => pollQa(project, id), 1500);
+    }
+  }
+}
+
+$('#showQa').onclick = async () => {
+  const active = state.data?.project;
+  if (!active || qaDialog.open) return;
+  const project = { id: active.id, name: active.name, revision: active.revision };
+  qaProject = project;
+  qaSubtitle.replaceChildren(new Option('本次跳过字幕检查', ''));
+  $('#qaProject').textContent = `${project.name} · R${project.revision}`;
+  qaDialog.showModal();
+  showQaJob(project, null);
+  qaStart.disabled = true;
+  const [latest, reviews] = await Promise.allSettled([api(projectUrl(project, 'qa')), api('/api/subtitles')]);
+  if (!qaDialog.open || qaProject !== project) return;
+  if (reviews.status === 'fulfilled') for (const review of reviews.value.reviews) {
+    qaSubtitle.add(new Option(review.name, review.id));
+  }
+  showQaJob(project, latest.status === 'fulfilled' ? latest.value : null);
+  if (latest.status === 'rejected') notice('#qaStatus', latest.reason.message, true);
+};
+
+qaStart.onclick = async () => {
+  const project = qaProject;
+  qaStart.disabled = true;
+  try { showQaJob(project, await post(projectUrl(project, 'qa'), {
+    expected_revision: project.revision, subtitle_id: qaSubtitle.value || null,
+  })); } catch (error) {
+    if (qaDialog.open && qaProject === project) {
+      qaStart.disabled = false;
+      notice('#qaStatus', error.message, true);
+    }
+  }
+};
+
+qaCancel.onclick = async () => {
+  const [project, job] = [qaProject, qaJob];
+  if (!job) return;
+  qaCancel.disabled = true;
+  try { showQaJob(project, await post(projectUrl(project, `qa/${job.id}/cancel`))); }
+  catch (error) {
+    if (qaDialog.open && qaProject === project) {
+      qaCancel.disabled = false;
+      notice('#qaStatus', error.message, true);
+    }
+  }
+};
+
+qaDialog.addEventListener('close', () => { clearTimeout(qaTimer); qaProject = qaJob = null; });
+
 const handoffDialog = $('#handoffDialog');
 const handoffFormat = $('#handoffFormat');
 const downloadHandoff = $('#downloadHandoff');
@@ -1241,10 +1363,14 @@ for (const opener of document.querySelectorAll('[data-compose]')) opener.onclick
   notice('#composeStatus');
   $('#composeDialog').showModal();
 };
-$('#showEngineDownloads').onclick = () => {
-  $('#composeDialog').close();
+function showEngineOptions() {
   goTo('settings');
   $('#enginesHeading').focus();
+}
+$('#showInitialSetup').onclick = showEngineOptions;
+$('#showEngineDownloads').onclick = () => {
+  $('#composeDialog').close();
+  showEngineOptions();
 };
 for (const closer of document.querySelectorAll('[data-close]')) closer.onclick = () => $(`#${closer.dataset.close}`).close();
 for (const dialog of [$('#composeDialog'), $('#importDialog'), $('#markerDialog'), $('#coverDialog'), handoffDialog]) dialog.addEventListener('cancel', event => {

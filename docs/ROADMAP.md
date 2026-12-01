@@ -17,15 +17,15 @@
 
 - [x] 现有工程写入口绑定 `project_id + expected_revision`，数据目录跨进程写锁和冲突错误码；
 - [x] 预设导出裁切配乐和音效，校验原生时间线与成片帧数、帧率、编码和音轨；
-- [ ] 定义版本化 `EditOp`、批处理和幂等键；
-- [ ] 将 JSON 项目索引迁移到 SQLite，保留可导出的 JSON 工程包；
-- [ ] 持久任务队列、取消、超时、断点恢复和内容寻址缓存；
+- [x] 定义版本化 `EditOp`，首版已支持 FilmCraft 审阅标记批处理、原生回读和按工程保存的幂等回执。
+- [x] 项目目录和默认工程索引迁移到 SQLite，首次打开导入旧工作区。保留 JSON 清单、操作日志和可导出的工程清单包。
+- [ ] 扩展通用持久任务队列。技术验收已支持持久提交、取消、超时、重启继续与响度结果的内容寻址缓存。原生渲染和长素材分析的阶段恢复待接入。
 - [x] CutBot stdio MCP：工程上下文、FilmCraft/EffectCraft 原生检查、标记、重新渲染、回同步、CuteCube 搜索；
-- [ ] FilmCraft / EffectCraft MCP stdio headless 适配器（当前通过稳定的 CLI 边界执行）；
+- [x] FilmCraft / EffectCraft stdio MCP headless 回读已实测。FilmCraft 批量标记可通过 MCP 写入隔离副本并用 CLI 回读。调用方可显式选择传输方式。
 - [x] FilmCraft 预览副本的 control channel：Program 取帧、选区与传输控制，原件不进入双写；
 - [ ] 为原件建立 native 写入租约及版本冲突协议，再开放会话内的持久剪辑命令；
-- [ ] 原生文件保存事件和外部 revision 检测；
-- [ ] 结构化 QA：离线媒体、帧数、Alpha、响度、字幕边界、导出警告；
+- [x] 工作台按原生文件 SHA-256 检测外部保存并刷新视图。批量标记可携带先前读到的原生指纹，文件已经变化时返回冲突。
+- [x] 结构化技术验收覆盖 FilmCraft 素材链接、EffectCraft 素材状态、成片帧数与帧率、Alpha、响度、字幕边界和引擎导出警告。工作台和 CLI 可分别查看结果。
 - [ ] 为 CuteCube、EffectCraft、FilmCraft 设置独立并发与资源预算。
 
 **完成标准**：同一组操作在 headless 和 bridge 路径得到一致原生状态，重复执行不会重复剪辑，崩溃后可恢复。
@@ -42,12 +42,12 @@
 
 ## M2 · 建立可检索的视频感知层
 
-- [ ] 媒体探测、代理、内容 hash；
+- [x] 为已登记的底片和成片提供 FFprobe 探测、SHA-256 和低清预览代理。代理发布前核对帧数、帧率、起点和时长。
 - [x] 短素材本机 ASR 与字幕首版：实测 FilmCraft Snap `transcript.generate` 无 Whisper 编译特性，改用独立 whisper.cpp；保留原始听写并支持分段复听、修正和 SRT 导出，不写原生工程；
 - [ ] 词级时间戳、说话人、静音与重复段落；更长媒体、可取消任务及只重跑变更区间；如接入第二套 ASR，仅显式复核所选可疑段，预算独立，默认不升档；
 - [ ] 镜头分段、关键帧、OCR，可选对象与动作标签；
 - [ ] Artifact 版本、分析配置和缓存失效；
-- [ ] `search_moments` 与按时间范围检索；
+- [x] HTTP 和 MCP 的 `search_moments` 首版支持按关键词和 ticks 范围检索片段、审阅标记与所选字幕。
 - [ ] 全局摘要 + 局部证据的 `ContextBuilder`。
 
 **完成标准**：模型无需读取完整视频、完整转写或完整工程 JSON，即可完成选段和局部修改。
@@ -116,7 +116,7 @@ Brief → Planner → EditOps → Schema/Revision 校验
 - [x] 启动时自动发现 FilmCraft / EffectCraft / PhotoCraft，显示版本、来源和无法运行的状态；不需要时不装可选组件；
 - [x] Windows x64 解包版、官方便携 CLI 的安装目录探测及原生样片出片；
 - [ ] 验收 Windows MSI 和 macOS 的实际安装路径、文件可见性、原生打开与导出；
-- [ ] 首次启动引导用户按需安装，继续由上游或系统更新。离线包另评估；不默认内置全部编辑器。见[引擎安装与更新](ENGINES.md)。
+- [x] 空工作台显示缺失的必需工具并引导到官方安装选项。引擎随上游或系统渠道更新。[引擎安装与更新](ENGINES.md)
 
 ## 明确不做
 

@@ -3,13 +3,20 @@ mod api;
 mod app;
 mod config;
 mod covers;
+mod database;
 mod domain;
+mod edit_ops;
 mod engines;
 mod handoffs;
 mod mcp;
+mod media_proxy;
 mod motion;
+mod moments;
+mod native_state;
 mod presets;
 mod prompts;
+mod qa;
+mod qa_jobs;
 mod store;
 mod subtitles;
 mod time;
@@ -109,18 +116,57 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if command == "project-export" {
+        let [_, id] = args.as_slice() else {
+            anyhow::bail!("usage: cutbot-harness project-export PROJECT_ID");
+        };
+        let id = uuid::Uuid::parse_str(id)?;
+        let state = AppState::new(config).await?;
+        let package = state.store.project_package(id).await?;
+        println!("{}", serde_json::to_string_pretty(&package)?);
+        return Ok(());
+    }
+
+    if command == "qa" {
+        anyhow::ensure!((3..=4).contains(&args.len()), "usage: cutbot-harness qa PROJECT_ID EXPECTED_REVISION [SUBTITLE_ID]");
+        let target = ProjectTarget { project_id: args[1].parse()?, expected_revision: args[2].parse()? };
+        let subtitle = args.get(3).map(|id| id.parse()).transpose()?;
+        let state = AppState::new(config).await?;
+        let report = tokio::time::timeout(std::time::Duration::from_secs(qa_jobs::DEFAULT_TIMEOUT), qa::inspect(&state, target, subtitle)).await??;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    if matches!(command, "media-probe" | "media-proxy") {
+        anyhow::ensure!(args.len() == 4, "usage: cutbot-harness {command} PROJECT_ID EXPECTED_REVISION source_video|preview_video");
+        let target = ProjectTarget { project_id: args[1].parse()?, expected_revision: args[2].parse()? };
+        let role = serde_json::from_value(serde_json::Value::String(args[3].clone()))?;
+        let state = AppState::new(config).await?;
+        let operation = async {
+            if command == "media-probe" {
+                Ok::<_, anyhow::Error>(serde_json::to_value(media_proxy::probe(&state, target, role).await?)?)
+            } else {
+                Ok(serde_json::to_value(media_proxy::prepare(&state, target, role).await?)?)
+            }
+        };
+        let report = tokio::time::timeout(std::time::Duration::from_secs(120), operation).await??;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
     if command == "serve-desktop" {
         return serve_desktop(config).await;
     }
 
     if command != "serve" {
-        anyhow::bail!("usage: cutbot-harness [serve [--port 8787] | mcp | demo [--preset ID] [--cutecube] | sync --project-id ID --expected-revision REV | animations [QUERY] | providers | provider-check ID | model PROVIDER MODEL PROMPT | doctor]");
+        anyhow::bail!("usage: cutbot-harness [serve | mcp | demo | sync | project-export | qa | media-probe | media-proxy | animations | providers | provider-check | model | doctor]");
     }
     let port = args.windows(2).find(|pair| pair[0] == "--port").map(|pair| &pair[1])
         .and_then(|port| port.parse::<u16>().ok())
         .or_else(|| std::env::var("CUTBOT_PORT").ok()?.parse().ok()).unwrap_or(8787);
     let state = AppState::new(config).await?;
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+    tokio::spawn(qa_jobs::worker(state.clone()));
     println!("CutBot harness → http://{}", listener.local_addr()?);
     println!("root → {}", state.config.root.display());
     println!("data → {}", state.config.data_dir.display());
@@ -138,6 +184,7 @@ async fn serve_desktop(config: Config) -> anyhow::Result<()> {
     key.set_sensitive(true);
     let state = AppState::new(config).await?;
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    tokio::spawn(qa_jobs::worker(state.clone()));
     let writes = Arc::new(Semaphore::new(1));
     let router = api::router(state, writes.clone(), Some(key));
     println!("CUTBOT_DESKTOP_READY {}", listener.local_addr()?.port());

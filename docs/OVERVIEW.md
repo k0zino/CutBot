@@ -258,7 +258,7 @@ data/
 │   ├── preview.png
 │   ├── final.mp4
 │   └── history/revision-*/
-├── current-project         # 默认打开的已验收工程
+├── cutbot.sqlite3          # 工程索引、默认工程、技术验收队列与响度缓存
 ├── .cutbot-write.lock      # 运行时文件锁
 ├── library.json
 ├── media/
@@ -693,7 +693,7 @@ python3 scripts/verify-demo.py --cutecube
 - 流式生成；
 - Bedrock 工具调用 / 视觉；
 - 实时多人协作；
-- SQLite / 任务队列 / 内容寻址缓存。
+- 更多渲染与素材分析任务的持久队列和内容寻址缓存。
 
 ---
 

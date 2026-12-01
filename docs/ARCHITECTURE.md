@@ -208,11 +208,10 @@ sync_native_project
 
 ## 9. 存储、任务与安全
 
-Demo 使用原子替换 JSON 和追加 JSONL。一个数据目录写锁覆盖 Web、CLI 和 MCP，从 revision 校验持有到提交；已有写入时拒绝新写入。新工程验收通过后才更新默认工程；音频删除检查所有工程清单上的已登记引用。文件锁不等于跨文件事务或桌面冲突检测。正式版本建议：
+SQLite 保存工程索引、默认工程和技术验收任务。工程清单通过原子替换发布，操作日志继续保存为 JSONL。Web、CLI 和 MCP 共用数据目录写锁，从 revision 校验持有到提交。新工程通过验收后更新默认工程，音频删除检查各工程登记的引用。原件保存变化由文件内容指纹检测，桌面会话的原子写入协议见路线图。
 
-- SQLite/PostgreSQL：项目、revision、素材索引和任务状态；
-- 内容寻址 Artifact Store：分析、代理、预览、渲染缓存；
-- 持久任务队列：ASR、CuteCube、EffectCraft、FilmCraft 分离并发限制；
+- 将内容寻址缓存扩展到更多分析、预览和渲染产物。
+- 将持久任务队列扩展到 ASR 和三套剪辑／渲染引擎，按引擎设置并发与资源预算。
 - 当前显式 `project_id + expected_revision` 拒绝目标不明和过期写入；后续补充批处理和 `idempotency_key` 防止重复执行；
 - 文件监视或 bridge 事件，把人的外部保存纳入 revision；
 - 所有引擎命令使用参数数组，不经过 shell 拼接；

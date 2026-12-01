@@ -97,15 +97,23 @@ pub struct ExportSpec {
 }
 
 pub async fn verify_export(config: &Config, file: &Path, spec: ExportSpec) -> anyhow::Result<()> {
-    let probe = run_json(&config.ffprobe, &[
-        "-v".into(), "error".into(), "-show_entries".into(),
-        "stream=codec_type,codec_name,width,height,avg_frame_rate,nb_frames".into(),
-        "-of".into(), "json".into(), "-i".into(), file.to_string_lossy().into_owned(),
-    ]).await?;
-    verify_streams(&probe, spec)
+    verify_streams(&probe_streams(config, file).await?, spec)
 }
 
-fn verify_streams(probe: &Value, spec: ExportSpec) -> anyhow::Result<()> {
+pub async fn probe_streams(config: &Config, file: &Path) -> anyhow::Result<Value> {
+    run_json(&config.ffprobe, &[
+        "-v".into(), "error".into(), "-show_entries".into(),
+        "stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,nb_frames,time_base,start_pts,duration_ts".into(),
+        "-of".into(), "json".into(), "-i".into(), file.to_string_lossy().into_owned(),
+    ]).await
+}
+
+pub async fn ffmpeg_version(config: &Config) -> anyhow::Result<String> {
+    let output = run(&config.ffmpeg, &["-version".into()]).await?;
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+pub fn verify_streams(probe: &Value, spec: ExportSpec) -> anyhow::Result<()> {
     let streams = probe["streams"].as_array().ok_or_else(|| anyhow::anyhow!("export has no streams"))?;
     let video = streams.iter().find(|stream| stream["codec_type"] == "video")
         .ok_or_else(|| anyhow::anyhow!("export has no video stream"))?;
@@ -117,18 +125,26 @@ fn verify_streams(probe: &Value, spec: ExportSpec) -> anyhow::Result<()> {
 }
 
 pub async fn verify_overlay(config: &Config, file: &Path, spec: ExportSpec) -> anyhow::Result<()> {
-    let probe = run_json(&config.ffprobe, &[
-        "-v".into(), "error".into(), "-show_entries".into(),
-        "stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,nb_frames".into(),
-        "-of".into(), "json".into(), "-i".into(), file.to_string_lossy().into_owned(),
-    ]).await?;
+    let probe = probe_streams(config, file).await?;
+    verify_video_spec(alpha_video(&probe)?, spec)
+}
+
+pub async fn inspect_alpha(config: &Config, file: &Path) -> anyhow::Result<Value> {
+    let probe = probe_streams(config, file).await?;
+    let video = alpha_video(&probe)?;
+    anyhow::ensure!(video["nb_frames"].as_str().and_then(|value| value.parse::<u64>().ok()).is_some_and(|frames| frames > 0),
+        "overlay contains no verified video frames");
+    Ok(video.clone())
+}
+
+fn alpha_video(probe: &Value) -> anyhow::Result<&Value> {
     let streams = probe["streams"].as_array().ok_or_else(|| anyhow::anyhow!("overlay has no streams"))?;
     let video = streams.iter().find(|stream| stream["codec_type"] == "video")
         .ok_or_else(|| anyhow::anyhow!("overlay has no video stream"))?;
     anyhow::ensure!(video["codec_name"] == "prores"
         && video["pix_fmt"].as_str().is_some_and(|format| format.starts_with("yuva444"))
         && !streams.iter().any(|stream| stream["codec_type"] == "audio"), "overlay is not silent ProRes 4444 with alpha");
-    verify_video_spec(video, spec)
+    Ok(video)
 }
 
 fn verify_video_spec(video: &Value, spec: ExportSpec) -> anyhow::Result<()> {

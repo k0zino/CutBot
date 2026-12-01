@@ -75,6 +75,10 @@
           <div class="empty-workspace" id="emptyProject" hidden>
             <h2>没有可预览的工程</h2>
             <p id="emptyProjectHint">用标题栏的「新建样片」开始。</p>
+            <div id="emptySetup" class="stack" hidden>
+              <p id="emptySetupRequirements" role="status"></p>
+              <button type="button" id="showInitialSetup" class="button secondary">查看安装选项</button>
+            </div>
           </div>
 
           <div class="workspace" id="projectView" hidden>
@@ -149,7 +153,7 @@
                 <div id="operations" class="operations"></div>
               </section>
               <section class="native-files">
-                <header class="surface-header"><h2>原生工程</h2></header>
+                <header class="surface-header"><h2>原生工程</h2><div class="native-actions"><button type="button" id="showQa" class="button compact text-button" aria-haspopup="dialog" aria-controls="qaDialog" data-lock>技术验收</button><a id="downloadProjectPackage" class="button compact text-button" download>导出清单</a></div></header>
                 <div id="nativeProjects" class="native-projects"></div>
                 <details class="project-notes" id="projectNotes" hidden><summary>工程备注</summary><p id="projectBriefText"></p></details>
               </section>
@@ -259,7 +263,7 @@
           <p id="settingsStatus" class="notice" role="status" hidden></p>
           <section class="settings-section" aria-labelledby="enginesHeading">
             <h2 id="enginesHeading" tabindex="-1">引擎与工具</h2>
-            <p class="hint engine-intro">推荐安装以下两款独立开源工具。它们不是 Adobe 官方版本，也不随 CutBot 打包。</p>
+            <p class="hint engine-intro">按需安装剪辑、合成与媒体工具。引擎随各自的发行渠道更新。</p>
             <div class="boxed-list" role="group" aria-label="推荐安装">
               <div class="engine settings-row">
                 <div class="engine-copy"><strong>FilmCraft</strong><small>Premiere Pro（PR）的开源替代工具，用于多轨剪辑与成片导出。</small></div>
@@ -269,8 +273,12 @@
                 <div class="engine-copy"><strong>EffectCraft</strong><small>After Effects（AE）的开源替代工具，用于动效与合成。</small></div>
                 <a class="button compact secondary" href="https://www.getartcraft.com/apps/effectcraft" target="_blank" rel="noopener noreferrer" aria-label="打开 EffectCraft 官网下载页">官网下载</a>
               </div>
+              <div class="engine settings-row">
+                <div class="engine-copy"><strong>FFmpeg 与 FFprobe</strong><small>用于媒体编解码、代理与成片验收。</small></div>
+                <a class="button compact secondary" href="https://ffmpeg.org/download.html" target="_blank" rel="noopener noreferrer" aria-label="打开 FFmpeg 官方下载选项">安装选项</a>
+              </div>
             </div>
-            <p class="hint engine-note">生成样片需要两者的 CLI。可用 ArtCraft Launcher 或系统包管理器安装，macOS 的 CLI 需另装。安装或更新后请重新打开 CutBot。原生工程格式与 PR / AE 不同。</p>
+            <p class="hint engine-note">FilmCraft 和 EffectCraft 可通过 ArtCraft Launcher 或系统包管理器安装。macOS 的 CLI 需另装。安装或更新后请重新打开 CutBot。</p>
             <h3 class="engine-health-heading">本机检测</h3>
             <div id="health" class="boxed-list" aria-live="polite"></div>
           </section>
@@ -334,6 +342,19 @@
         <a id="downloadHandoff" class="button primary" download hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载</a>
       </footer>
     </form>
+  </dialog>
+
+  <dialog id="qaDialog" class="dialog" aria-labelledby="qaHeading">
+    <header class="dialog-header"><div><h2 id="qaHeading">技术验收</h2><p id="qaProject"></p></div><button type="button" data-close="qaDialog" class="tool" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <div class="dialog-body stack">
+      <label>字幕审阅<select id="qaSubtitle"><option value="">本次跳过字幕检查</option></select></label>
+      <p id="qaStatus" class="notice" role="status" hidden></p>
+      <div id="qaChecks" class="stack"></div>
+    </div>
+    <footer class="dialog-footer">
+      <button type="button" id="cancelQa" class="button secondary" hidden>取消任务</button>
+      <button type="button" id="startQa" class="button primary">开始验收</button>
+    </footer>
   </dialog>
 
   <dialog id="coverDialog" class="dialog compose-dialog" aria-labelledby="coverHeading">

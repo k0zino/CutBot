@@ -17,9 +17,10 @@ use uuid::Uuid;
 
 use cutbot_harness::providers::{ModelRequest, RunBudget};
 use crate::{
-    adapters::{filmcraft_live::{LiveError, TransportRequest}, photocraft, whisper}, app::AppState,
+    adapters::{filmcraft_live::{LiveError, TransportRequest}, native_mcp::Transport, photocraft, whisper}, app::AppState,
     covers::{self, CoverError}, domain::{Actor, AudioKind, Bootstrap, DemoRequest, MarkerRequest, ProjectTarget, StateError},
-    handoffs, prompts::{self, PromptError}, subtitles::{self, SubtitleError},
+    edit_ops::{self, EditBatch}, handoffs, media_proxy, moments, native_state::NativeRevisions, prompts::{self, PromptError},
+    qa_jobs, subtitles::{self, SubtitleError},
 };
 
 #[derive(Clone, Copy)]
@@ -44,10 +45,20 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/api/project/demo", post(generate_demo))
         .route("/api/motion/plan", get(motion_plan))
         .route("/api/projects/{project_id}/revision", get(project_revision))
+        .route("/api/projects/{project_id}/package", get(project_package))
+        .route("/api/projects/{project_id}/moments", get(search_moments))
+        .route("/api/projects/{project_id}/media/{role}", get(probe_project_media))
+        .route("/api/projects/{project_id}/media/{role}/proxy", get(download_proxy).post(prepare_proxy)
+            .layer(DefaultBodyLimit::max(4096)))
+        .route("/api/projects/{project_id}/qa", get(latest_qa).post(queue_qa).layer(DefaultBodyLimit::max(4096)))
+        .route("/api/projects/{project_id}/qa/{job_id}", get(get_qa))
+        .route("/api/projects/{project_id}/qa/{job_id}/cancel", post(cancel_qa))
         .route("/api/projects/{project_id}/inspect/{engine}", get(inspect_workspace))
         .route("/api/projects/{project_id}/effectcraft/title", post(edit_title))
         .route("/api/projects/{project_id}/sync/effectcraft", post(sync_effectcraft))
         .route("/api/projects/{project_id}/marker", post(add_marker))
+        .route("/api/projects/{project_id}/edit-ops", post(apply_edit_batch)
+            .layer(DefaultBodyLimit::max(512 * 1024)))
         .route("/api/projects/{project_id}/open/{engine}", post(open_native))
         .route("/api/projects/{project_id}/artifact/{role}", get(artifact))
         .route("/api/projects/{project_id}/handoff/{format}", get(handoff_file).post(prepare_handoff)
@@ -166,23 +177,124 @@ async fn bootstrap(
     }))
 }
 
+#[derive(Deserialize)]
+struct RevisionOptions {
+    #[serde(default)]
+    native: bool,
+}
+
 async fn project_revision(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<Uuid>,
+    Query(options): Query<RevisionOptions>,
 ) -> Result<impl IntoResponse, AppError> {
-    let revision = match state.store.lock_reads().await {
-        Ok(_guard) => Some(state.store.project(project_id).await?.revision),
-        Err(error) if matches!(error.downcast_ref::<StateError>(), Some(StateError::Busy)) => None,
+    let mut reply = serde_json::json!({"revision":null});
+    match state.store.lock_reads().await {
+        Ok(_guard) => {
+            let project = state.store.project(project_id).await?;
+            reply["revision"] = project.revision.into();
+            if options.native {
+                reply["native_revisions"] = serde_json::to_value(NativeRevisions::read(&project).await?)?;
+            }
+        }
+        Err(error) if matches!(error.downcast_ref::<StateError>(), Some(StateError::Busy)) => {}
         Err(error) => return Err(error.into()),
-    };
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({"revision":revision}))))
+    }
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(reply)))
+}
+
+async fn project_package(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    let package = state.store.project_package(project_id).await?;
+    let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{project_id}.cutbot.json\""))?;
+    Ok(([(header::CONTENT_DISPOSITION, disposition)], Json(package)))
+}
+
+async fn search_moments(
+    State(state): State<Arc<AppState>>, Path(project_id): Path<Uuid>, Query(request): Query<moments::Search>,
+) -> Result<impl IntoResponse, AppError> {
+    let result = tokio::time::timeout(Duration::from_secs(15), moments::search(&state, project_id, request))
+        .await.map_err(|_| anyhow::anyhow!("moment search timed out"))??;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)))
+}
+
+async fn latest_qa(
+    State(state): State<Arc<AppState>>, Path(project_id): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    state.store.project(project_id).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(qa_jobs::latest(&state.store, project_id).await?)))
+}
+
+async fn queue_qa(
+    State(state): State<Arc<AppState>>, Path(project_id): Path<Uuid>, Json(request): Json<qa_jobs::Request>,
+) -> Result<impl IntoResponse, AppError> {
+    let job = qa_jobs::enqueue(&state.store, project_id, request).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+async fn get_qa(
+    State(state): State<Arc<AppState>>, Path((project_id, job_id)): Path<(Uuid, Uuid)>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(qa_jobs::get(&state.store, project_id, job_id).await?)))
+}
+
+async fn cancel_qa(
+    State(state): State<Arc<AppState>>, Path((project_id, job_id)): Path<(Uuid, Uuid)>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(Json(qa_jobs::cancel(&state.store, project_id, job_id).await?))
+}
+
+async fn probe_project_media(
+    State(state): State<Arc<AppState>>, Path((project_id, role)): Path<(Uuid, media_proxy::Role)>,
+    Query(revision): Query<RevisionPrecondition>,
+) -> Result<impl IntoResponse, AppError> {
+    let target = ProjectTarget { project_id, expected_revision: revision.expected_revision };
+    let report = tokio::time::timeout(Duration::from_secs(30), media_proxy::probe(&state, target, role))
+        .await.map_err(|_| anyhow::anyhow!("media probe timed out"))??;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(report)))
+}
+
+async fn prepare_proxy(
+    State(state): State<Arc<AppState>>, Path((project_id, role)): Path<(Uuid, media_proxy::Role)>,
+    Json(revision): Json<RevisionPrecondition>,
+) -> Result<impl IntoResponse, AppError> {
+    let target = ProjectTarget { project_id, expected_revision: revision.expected_revision };
+    let proxy = tokio::time::timeout(Duration::from_secs(120), media_proxy::prepare(&state, target, role))
+        .await.map_err(|_| anyhow::anyhow!("proxy generation timed out"))??;
+    Ok(Json(proxy))
+}
+
+#[derive(Deserialize)]
+struct ProxyDownload {
+    expected_revision: u64,
+    key: String,
+}
+
+async fn download_proxy(
+    State(state): State<Arc<AppState>>, Path((project_id, role)): Path<(Uuid, media_proxy::Role)>,
+    Query(query): Query<ProxyDownload>, request: Request<Body>,
+) -> Result<Response, AppError> {
+    let _guard = state.store.lock_reads().await?;
+    let target = ProjectTarget { project_id, expected_revision: query.expected_revision };
+    let path = tokio::time::timeout(Duration::from_secs(30), media_proxy::file(&state, target, role, &query.key))
+        .await.map_err(|_| anyhow::anyhow!("proxy lookup timed out"))??;
+    file_response(request, path).await
+}
+
+#[derive(Deserialize)]
+struct InspectOptions {
+    #[serde(default)]
+    transport: Transport,
 }
 
 async fn inspect_workspace(
     State(state): State<Arc<AppState>>,
     Path((project_id, engine)): Path<(Uuid, String)>,
+    Query(options): Query<InspectOptions>,
 ) -> Result<impl IntoResponse, AppError> {
-    let view = tokio::time::timeout(Duration::from_secs(15), state.inspect_workspace(project_id, &engine))
+    let view = tokio::time::timeout(Duration::from_secs(15), state.inspect_workspace(project_id, &engine, options.transport))
         .await.map_err(|_| anyhow::anyhow!("native inspection timed out"))??;
     Ok(Json(view))
 }
@@ -301,6 +413,18 @@ async fn add_marker(
     Ok(Json(complete_write(writes, async move { state.add_marker_as(target, Actor::Human, marker).await }).await?))
 }
 
+async fn apply_edit_batch(
+    State(state): State<Arc<AppState>>,
+    Extension(writes): Extension<Arc<Semaphore>>,
+    Path(project_id): Path<Uuid>,
+    Json(request): Json<EditBatch>,
+) -> Result<impl IntoResponse, AppError> {
+    let receipt = complete_write(writes, async move {
+        edit_ops::apply(&state, project_id, Actor::Human, request).await
+    }).await?;
+    Ok(Json(receipt))
+}
+
 async fn open_native(
     State(state): State<Arc<AppState>>,
     Path((project_id, engine)): Path<(Uuid, String)>,
@@ -313,6 +437,7 @@ async fn artifact(
     Path((project_id, role)): Path<(Uuid, String)>,
     request: Request<Body>,
 ) -> Result<Response, AppError> {
+    let _guard = if role == "filmcraft" { Some(state.store.lock_reads().await?) } else { None };
     let path = state.artifact_path(project_id, &role).await?;
     file_response(request, path).await
 }
@@ -560,7 +685,11 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
         let error = error.into();
         let message = error.to_string();
         if let Some(state) = error.downcast_ref::<StateError>() {
-            let status = if matches!(state, StateError::ProjectNotFound(_)) { StatusCode::NOT_FOUND } else { StatusCode::CONFLICT };
+            let status = match state {
+                StateError::ProjectNotFound(_) | StateError::QaJobNotFound(_) => StatusCode::NOT_FOUND,
+                StateError::InvalidEditBatch(_) | StateError::InvalidQaRequest | StateError::InvalidMomentSearch(_) => StatusCode::BAD_REQUEST,
+                _ => StatusCode::CONFLICT,
+            };
             let current_revision = match state {
                 StateError::RevisionConflict { current, .. } => Some(*current),
                 _ => None,

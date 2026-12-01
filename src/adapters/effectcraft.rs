@@ -2,7 +2,10 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::{adapters::process::{run, run_json}, config::Config, domain::{Artifact, StylePreset}, store::atomic_json};
+use crate::{
+    adapters::{native_mcp::{self, Transport}, process::{run, run_json}},
+    config::Config, domain::{Artifact, StylePreset}, store::atomic_json,
+};
 
 pub struct EffectCraftOutput {
     pub project: Artifact,
@@ -110,20 +113,43 @@ pub async fn inspect(config: &Config, project: &Path) -> anyhow::Result<serde_js
     run_json(cli, &strings(&["--project", &project.to_string_lossy(), "info", "--json"])).await
 }
 
+pub async fn inspect_via(config: &Config, project: &Path, transport: Transport) -> anyhow::Result<Value> {
+    match transport {
+        Transport::Cli => inspect(config, project).await,
+        Transport::Mcp => native_mcp::call(config.effectcraft_cli()?, project, "doc_inspect", json!({})).await,
+    }
+}
+
+pub async fn check_footage(config: &Config, project: &Path) -> anyhow::Result<Value> {
+    let cli = config.effectcraft_cli()?;
+    let result = run_json(cli, &strings(&[
+        "--project", &project.to_string_lossy(), "exec", "footage.check", "--params", r#"{"wait":true}"#, "--json",
+    ])).await?;
+    let checked = result["checked"].as_u64().ok_or_else(|| anyhow::anyhow!("EffectCraft did not report checked footage"))?;
+    let missing = result["missing"].as_u64().ok_or_else(|| anyhow::anyhow!("EffectCraft did not report missing footage"))?;
+    Ok(json!({"checked":checked,"missing":missing}))
+}
+
 const TITLE_COMP: &str = "CutBot Title";
 const TITLE_LAYER: &str = "Title";
 const TITLE_PROPERTY: &str = "text/sourceText";
 
 /// Limit in-app editing to the unambiguous, non-animated generated title.
-pub async fn editable_title(config: &Config, project: &Path, info: &Value) -> anyhow::Result<Option<String>> {
+pub async fn editable_title(config: &Config, project: &Path, info: &Value, transport: Transport) -> anyhow::Result<Option<String>> {
     let comp = &info["activeComp"];
     let mut matches = comp["layers"].as_array().into_iter().flatten().filter(|layer| layer["name"] == TITLE_LAYER);
     if comp["name"] != TITLE_COMP || !matches.next().is_some_and(|layer| layer["type"] == "Text") || matches.next().is_some() {
         return Ok(None);
     }
-    let property = run_json(config.effectcraft_cli()?, &strings(&[
-        "--project", &project.to_string_lossy(), "get", TITLE_COMP, TITLE_LAYER, TITLE_PROPERTY, "--json",
-    ])).await?;
+    let cli = config.effectcraft_cli()?;
+    let property = match transport {
+        Transport::Cli => run_json(cli, &strings(&[
+            "--project", &project.to_string_lossy(), "get", TITLE_COMP, TITLE_LAYER, TITLE_PROPERTY, "--json",
+        ])).await?,
+        Transport::Mcp => native_mcp::call(cli, project, "get_property", json!({
+            "comp":TITLE_COMP,"layer":TITLE_LAYER,"path":TITLE_PROPERTY
+        })).await?,
+    };
     Ok((property["animated"] == false && property["expression"].is_null())
         .then(|| property["value"].as_str().map(str::to_owned)).flatten())
 }
@@ -134,7 +160,7 @@ pub async fn stage_title(config: &Config, source: &Path, staged: &Path, text: &s
         "exec", "layer.setText", "--params", &json!({"layer":TITLE_LAYER,"text":text}).to_string(), "--json",
     ])).await?;
     let info = inspect(config, staged).await?;
-    let saved = editable_title(config, staged, &info).await?;
+    let saved = editable_title(config, staged, &info, Transport::Cli).await?;
     anyhow::ensure!(saved.as_deref() == Some(text), "EffectCraft did not save the requested title");
     Ok(())
 }

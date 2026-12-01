@@ -11,7 +11,13 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;
 
-use crate::{app::AppState, domain::{Actor, AudioKind, MarkerRequest, ProjectTarget, StateError}};
+use crate::{
+    adapters::native_mcp::Transport,
+    app::AppState,
+    domain::{Actor, AudioKind, MarkerRequest, ProjectTarget, StateError},
+    edit_ops,
+    moments,
+};
 
 const LATEST_PROTOCOL: &str = "2025-11-25";
 const SUPPORTED_PROTOCOLS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -111,7 +117,7 @@ async fn call_tool(state: &Arc<AppState>, params: &Value) -> Result<Value, (i64,
     }))
 }
 
-async fn dispatch(state: &Arc<AppState>, name: &str, arguments: Map<String, Value>) -> anyhow::Result<Value> {
+async fn dispatch(state: &Arc<AppState>, name: &str, mut arguments: Map<String, Value>) -> anyhow::Result<Value> {
     match name {
         "get_project_context" => {
             check_keys(&arguments, &["project_id"])?;
@@ -134,13 +140,15 @@ async fn dispatch(state: &Arc<AppState>, name: &str, arguments: Map<String, Valu
                 })).collect::<Vec<_>>();
             Ok(json!({"items": items}))
         }
-        "inspect_filmcraft_timeline" => {
-            check_keys(&arguments, &["project_id"])?;
-            state.inspect_filmcraft(project_id(&arguments)?).await
-        }
-        "inspect_effectcraft_project" => {
-            check_keys(&arguments, &["project_id"])?;
-            state.inspect_effectcraft(project_id(&arguments)?).await
+        "inspect_filmcraft_timeline" | "inspect_effectcraft_project" => {
+            check_keys(&arguments, &["project_id", "transport"])?;
+            let project = project_id(&arguments)?;
+            let transport: Transport = arguments.remove("transport").map(serde_json::from_value).transpose()?.unwrap_or_default();
+            if name == "inspect_filmcraft_timeline" {
+                state.inspect_filmcraft(project, transport).await
+            } else {
+                state.inspect_effectcraft(project, transport).await
+            }
         }
         "add_timeline_marker" => {
             check_keys(&arguments, &["project_id", "expected_revision", "name", "comment", "ticks"])?;
@@ -152,6 +160,21 @@ async fn dispatch(state: &Arc<AppState>, name: &str, arguments: Map<String, Valu
             anyhow::ensure!(ticks >= 0, "invalid arguments: ticks must be nonnegative");
             let manifest = state.add_marker_as(target, Actor::Ai, MarkerRequest { name, comment, ticks }).await?;
             Ok(json!({"project_id": manifest.id, "revision": manifest.revision, "status": manifest.status}))
+        }
+        "search_moments" => {
+            let target = write_target(&arguments)?;
+            arguments.remove("project_id");
+            let request = serde_json::from_value(Value::Object(arguments))?;
+            let result = tokio::time::timeout(std::time::Duration::from_secs(15), moments::search(state, target.project_id, request))
+                .await.map_err(|_| anyhow::anyhow!("moment search timed out"))??;
+            Ok(serde_json::to_value(result)?)
+        }
+        "apply_edit_batch" => {
+            let target = write_target(&arguments)?;
+            arguments.remove("project_id");
+            let request = serde_json::from_value(Value::Object(arguments))?;
+            let receipt = edit_ops::apply(state, target.project_id, Actor::Ai, request).await?;
+            Ok(serde_json::to_value(receipt)?)
         }
         "refresh_timeline_outputs" => {
             check_keys(&arguments, &["project_id", "expected_revision"])?;
@@ -191,7 +214,7 @@ async fn dispatch(state: &Arc<AppState>, name: &str, arguments: Map<String, Valu
             let limit = integer(&arguments, "limit", 20, 1, 100)? as usize;
             let project = state.store.project_or_current(project_id(&arguments)?).await?
                 .ok_or_else(|| anyhow::anyhow!("no current project"))?;
-            let operations = state.store.operations(project.id).await?;
+            let operations = state.store.committed_operations(&project).await?;
             let items = operations.into_iter().rev().take(limit).map(|operation| json!({
                 "revision": operation.revision, "actor": operation.actor,
                 "kind": operation.kind, "summary": operation.summary, "created_at": operation.created_at,
@@ -256,6 +279,7 @@ fn project_schema(mut properties: Value, write_required: Option<&[&str]>) -> Val
 }
 
 fn tools() -> Vec<Value> {
+    let inspection = project_schema(json!({"transport":{"type":"string","enum":["cli","mcp"],"default":"cli"}}), None);
     vec![
         tool("get_project_context", "读取指定或当前 CutBot 工程、revision、最近操作、引擎状态和 Provider 摘要。只读，不调用模型。", project_schema(json!({}), None), true, false),
         tool("list_audio_library", "按类型和关键词检索本机配乐/音效库。只读。", json!({
@@ -266,13 +290,39 @@ fn tools() -> Vec<Value> {
                 "limit":{"type":"integer","minimum":1,"maximum":100,"default":20}
             }
         }), true, false),
-        tool("inspect_filmcraft_timeline", "调用 FilmCraft CLI 读取指定或当前 .fcproj 的活动 sequence、真实轨道、clips、标记与帧率。只读。", project_schema(json!({}), None), true, false),
-        tool("inspect_effectcraft_project", "调用 EffectCraft CLI 读取指定或当前 .ecproj 的合成和图层；editable_title 为可编辑的原生片头文字，不支持时为 null。只读。", project_schema(json!({}), None), true, false),
+        tool("inspect_filmcraft_timeline", "通过 CLI 或引擎 stdio MCP 读取 .fcproj 的活动序列、轨道、片段、标记与帧率。只读。", inspection.clone(), true, false),
+        tool("inspect_effectcraft_project", "通过 CLI 或引擎 stdio MCP 读取 .ecproj 的合成和图层，返回可编辑的原生片头文字。只读。", inspection, true, false),
+        tool("search_moments", "按关键词和整数 ticks 检索指定 revision 的片段、审阅标记和所选字幕。返回原生指纹和限量证据。只读。", project_schema(json!({
+            "query":{"type":"string","maxLength":300},
+            "start_ticks":{"type":"integer","minimum":0},
+            "end_ticks":{"type":"integer","minimum":1},
+            "subtitle_id":{"type":"string","format":"uuid"},
+            "limit":{"type":"integer","minimum":1,"maximum":moments::MAX_RESULTS},
+        }), Some(&[])), true, false),
         tool("add_timeline_marker", "向指定工程 .fcproj 写入审阅标记。ticks 使用 254016000000 ticks/s；成功后 revision 增加。写入前先保存并关闭 FilmCraft 桌面工程。", project_schema(json!({
             "name":{"type":"string","minLength":1,"maxLength":200},
             "comment":{"type":"string","maxLength":2000},
             "ticks":{"type":"integer","minimum":0}
         }), Some(&["name", "ticks"])), false, false),
+        tool("apply_edit_batch", "批量写入并回读指定 FilmCraft sequence 的审阅标记。先保存并关闭桌面工程。同一个幂等键、原始 revision 和相同参数可重试并取回原回执。", project_schema(json!({
+            "schema_version":{"type":"integer","const":edit_ops::SCHEMA_VERSION},
+            "sequence_id":{"type":"integer","minimum":1},
+            "idempotency_key":{"type":"string","format":"uuid"},
+            "expected_native_revision":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "transport":{"type":"string","enum":["cli","mcp"],"default":"cli"},
+            "operations":{
+                "type":"array","minItems":1,"maxItems":edit_ops::MAX_OPERATIONS,
+                "items":{
+                    "type":"object","additionalProperties":false,"required":["op","name","ticks"],
+                    "properties":{
+                        "op":{"type":"string","const":"add_review_marker"},
+                        "name":{"type":"string","minLength":1,"maxLength":200},
+                        "comment":{"type":"string","maxLength":2000},
+                        "ticks":{"type":"integer","minimum":0}
+                    }
+                }
+            }
+        }), Some(&["schema_version", "sequence_id", "idempotency_key", "operations"])), false, false),
         tool("refresh_timeline_outputs", "从指定 .fcproj 重新生成、验收并替换 preview.png 与 final.mp4，旧媒体写入 history。", project_schema(json!({}), Some(&[])), false, false),
         tool("sync_effectcraft", "从已保存的 .ecproj 重渲透明动效并更新 FilmCraft 成片，旧媒体写入 history。调用前必须保存并关闭两个桌面工程，避免并发写同一文件。", project_schema(json!({}), Some(&[])), false, true),
         tool("set_effectcraft_title", "改写 CutBot Title 合成中唯一、无动画的 Title 文字层，读回原生文字并重新验收成片。先保存并关闭 FilmCraft 和 EffectCraft 中的此工程。expected_title 必须与原生文字一致。", project_schema(json!({
@@ -298,7 +348,7 @@ fn tool(name: &str, description: &str, input_schema: Value, read_only: bool, des
         "annotations": {
             "readOnlyHint": read_only,
             "destructiveHint": destructive,
-            "idempotentHint": read_only,
+            "idempotentHint": read_only || name == "apply_edit_batch",
             "openWorldHint": name == "search_cutecube_animations",
         }
     })
@@ -317,7 +367,7 @@ mod tests {
         assert!(tools.iter().all(|tool| tool["inputSchema"]["type"] == "object"));
         assert!(tools.iter().all(|tool| tool["inputSchema"]["additionalProperties"] == false));
         assert!(names.contains("get_project_context"));
-        for name in ["add_timeline_marker", "refresh_timeline_outputs", "sync_effectcraft"] {
+        for name in ["add_timeline_marker", "apply_edit_batch", "refresh_timeline_outputs", "sync_effectcraft"] {
             let schema = &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
             let required = schema["required"].as_array().unwrap();
             assert!(required.contains(&json!("project_id")) && required.contains(&json!("expected_revision")));

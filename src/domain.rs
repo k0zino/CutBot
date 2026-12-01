@@ -147,6 +147,20 @@ pub enum StateError {
     RevisionConflict { project_id: Uuid, expected: u64, current: u64 },
     #[error("native EffectCraft title changed, or the layer is not editable here")]
     NativeConflict,
+    #[error("the FilmCraft file or active sequence changed; inspect the saved timeline before editing")]
+    FilmCraftConflict,
+    #[error("the native file changed while it was being inspected")]
+    NativeFileChanged,
+    #[error("the idempotency key already belongs to a different edit batch or actor")]
+    IdempotencyConflict,
+    #[error("invalid edit batch: {0}")]
+    InvalidEditBatch(&'static str),
+    #[error("QA job {0} not found")]
+    QaJobNotFound(Uuid),
+    #[error("invalid QA request: check the revision and timeout (1 to 900 seconds)")]
+    InvalidQaRequest,
+    #[error("invalid moment search: {0}")]
+    InvalidMomentSearch(&'static str),
     #[error("CutBot data directory is busy; another operation holds the project lock")]
     Busy,
     #[error("audio is used by project {project_id} ({name})")]
@@ -159,7 +173,12 @@ impl StateError {
             Self::ProjectNotFound(_) => "project_not_found",
             Self::ProjectNotReady(_) => "project_not_ready",
             Self::RevisionConflict { .. } => "revision_conflict",
-            Self::NativeConflict => "native_conflict",
+            Self::NativeConflict | Self::FilmCraftConflict | Self::NativeFileChanged => "native_conflict",
+            Self::IdempotencyConflict => "idempotency_conflict",
+            Self::InvalidEditBatch(_) => "invalid_edit_batch",
+            Self::QaJobNotFound(_) => "qa_job_not_found",
+            Self::InvalidQaRequest => "invalid_qa_request",
+            Self::InvalidMomentSearch(_) => "invalid_moment_search",
             Self::Busy => "data_busy",
             Self::AudioInUse { .. } => "audio_in_use",
         }
@@ -177,7 +196,7 @@ impl ProjectManifest {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Actor {
     Human,
@@ -195,6 +214,14 @@ pub struct Operation {
     pub summary: String,
     pub payload: serde_json::Value,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProjectPackage {
+    pub format: &'static str,
+    pub schema_version: u32,
+    pub project: ProjectManifest,
+    pub operations: Vec<Operation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,11 +260,22 @@ impl Default for DemoRequest {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MarkerRequest {
     pub name: String,
+    #[serde(default)]
     pub comment: String,
     pub ticks: i64,
+}
+
+impl MarkerRequest {
+    pub fn validate(&self, duration_ticks: i64) -> anyhow::Result<()> {
+        anyhow::ensure!((0..=duration_ticks).contains(&self.ticks), "marker is outside the timeline");
+        anyhow::ensure!(!self.name.trim().is_empty() && self.name.len() <= 200 && self.comment.len() <= 2_000,
+            "invalid marker name or comment length");
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -247,6 +285,7 @@ pub struct Bootstrap {
     pub project: Option<ProjectManifest>,
     pub projects: Vec<ProjectSummary>,
     pub operations: Vec<Operation>,
+    pub native_revisions: Option<crate::native_state::NativeRevisions>,
     pub health: crate::config::Health,
 }
 

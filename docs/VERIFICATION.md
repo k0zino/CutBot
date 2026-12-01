@@ -95,6 +95,11 @@ content-length: 1024
 - stdio MCP 能重渲染非默认历史工程并保留旧产物，再用旧 revision 回同步会被拒绝；
 - 原生时间线读出与 CLI 一致；Web 和 MCP 改片头可读回同一原生文字，只有目标工程的成片和 revision 改变；
 - 不符的原文字被拒绝；FFprobe 故障时暂存的 `.ecproj` 不发布，原工程、媒体和 revision 不变。
+- Windows 上用真实 FilmCraft 验证 HTTP 和 MCP 批量审阅标记。并发提交同一请求只推进一个 revision。跨进程重试返回原回执，改用相同键提交不同内容或来源时返回冲突。非整帧 ticks 与备注逐条从原生序列读回，其他工程与既有成片的内容保持一致。
+- SQLite 并发首次迁移导入旧工程及默认选择。真实工程通过 CLI 和 MCP 回读得到一致的 FilmCraft 序列、EffectCraft 合成及片头文字。外部保存后原生指纹变化，带旧指纹的批处理返回冲突。
+- QA 队列保存开始时间与期限。单测验证排队中和执行中的取消，隔离服务启动实测时保留未完成任务的原开始时间并继续执行，将超期任务标为超时。真实工程验证离线素材、成片规格、透明 ProRes、响度和字幕边界。缓存复用同一成片的测量结果。
+- 低清 H.264 代理实测保留 180 帧、30 fps 以及 144 帧、24 fps。验证内容哈希、缓存复用和 Range 下载。关键词和 ticks 联合检索返回同一原生标记与所选字幕结果。
+- Chrome 实测空工作台的缺失引擎引导、技术验收界面和 390px 宽度布局。
 
 ## Electron 桌面包回归
 
@@ -151,7 +156,7 @@ content-length: 1024
 `python3 scripts/verify-mcp.py` 启动真实 `cutbot-harness mcp` 子进程，验证：
 
 - `initialize` 协商 `2025-06-18` 与 `2025-11-25`，告知 serverInfo 和 tools capability；
-- `tools/list` 返回 11 个工具，名称唯一，全部为严格 object Schema；
+- `tools/list` 返回 13 个工具，名称唯一，覆盖批量审阅标记和时段检索，全部为严格 object Schema。
 - 隔离数据目录下 `get_project_context` 返回空工程、引擎状态和 Provider 摘要；
 - `list_audio_library` 可查询空工作区，也能按类型和关键词检索已登记的测试音效；
 - 写入工具 Schema 必填 `project_id + expected_revision`；缺参数或指定不存在的工程会被拒绝；

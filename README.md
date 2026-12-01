@@ -18,6 +18,7 @@
 - 亮点动效支持先查免费 CuteCube 模板，核对用途、时长和默认素材后明确选择；不匹配时可用 EffectCraft 可编辑提示填同一槽位；
 - 用户音频上传、音乐/音效分类、标签、搜索、试听和删除；
 - `project.json + operations.jsonl` 项目清单与 revision 操作日志；标记、渲染和回同步绑定工程 ID 与预期 revision；
+- SQLite 登记工程和默认选择，首次打开时导入旧工作区。可从工作台导出 JSON 工程清单包；
 - EffectCraft 人工修改后的重渲回同步，旧媒体进入 `history/revision-*`；
 - FilmCraft 审阅标记写入；
 - Electron 桌面端与浏览器共用无框架工作台，监视器、时间线和协作记录同屏；桌面端可镜像 FilmCraft 活动会话的原生 Program 面板；
@@ -25,6 +26,8 @@
 - 已登记工程可从导出 MP4 取帧，在 PhotoCraft 修改独立图层，再回 CutBot 导出并检查 PNG；
 - 本机提示词库支持分类、搜索、保存、修改、删除和填入模型测试表单；操作本身不调用模型；
 - 工作台内可定位 FilmCraft 片段、写入审阅标记，以及修改受支持的 EffectCraft 片头文字并重渲；
+- HTTP 和 stdio MCP 支持版本化 FilmCraft 审阅标记批处理。整个批次经过原生回读后提交一个 revision，重试可取回持久化回执；
+- 技术验收有持久任务队列和可展开的检查报告。媒体探测、低清代理和片段／标记／字幕检索可按工程 revision 调用；
 - 工作台支持向 Premiere Pro 交付 FCP 7 XML，向 After Effects 交付 AEP 或透明 MOV，向剪映专业版 / CapCut 交付 MP4；
 - 协作面板跟踪当前工程已提交的 revision，区分人工、系统和外部 Agent（MCP），显示标记位置和片头文字前后对比；
 - CLI、自动验收脚本与整数时间测试；
@@ -86,6 +89,21 @@ cargo run -- serve --port 8787
 ### 可选：交接到其他剪辑软件
 
 打开工程后，在时间线工具栏点「编辑器交接」，选择目标和格式并准备下载。Premiere Pro 使用 FCP 7 XML 导入时间线，素材链接仍指向原位置。After Effects 可打开通过回读的 AEP，或导入渲染后的透明 MOV。剪映专业版 / CapCut 导入 MP4 作为单个成片素材。界面会显示引擎返回的转换限制，过期 revision 的交接请求会被拒绝。
+
+### 技术验收与媒体代理
+
+打开工程后，在「原生工程」点「技术验收」。可选择一份字幕审阅记录，再开始检查离线素材、成片规格、Alpha、响度、字幕边界和导出警告。队列保留任务状态、报告和取消请求。重启服务时，未完成的任务沿用原超时期限，已测过的相同成片可复用响度结果。
+
+「导出清单」下载当前工程、素材引用和操作日志的 JSON 包。原生工程和媒体可从相应的下载入口分开保存。CLI 可执行同样的操作：
+
+```bash
+cargo run -- project-export PROJECT_ID
+cargo run -- qa PROJECT_ID REVISION
+cargo run -- media-probe PROJECT_ID REVISION source_video
+cargo run -- media-proxy PROJECT_ID REVISION preview_video
+```
+
+媒体角色支持 `source_video` 和 `preview_video`。代理以源文件 SHA-256、FFmpeg 版本和编码配置为缓存键，生成后用 FFprobe 核对视频帧数、帧率、起点、时长和音轨存在性。HTTP 用 `GET /api/projects/{id}/media/{role}?expected_revision=REVISION` 探测，向同一路径的 `/proxy` 提交 `expected_revision` 生成代理。读取代理时在查询参数中传入 `expected_revision` 和回执的 `key`。
 
 ### 可选：配置本机字幕转写
 
@@ -246,10 +264,10 @@ python3 scripts/verify-subtitles.py
 
 ## 当前边界
 
-- 直接 Provider 已支持显式模型调用，外部 Agent 已支持 stdio MCP 检查与有限写入；两者尚未接入统一的自动 `EditOps` 规划执行。
+- 直接 Provider 支持显式模型调用。外部 Agent 可以通过 stdio MCP 执行首版审阅标记 `EditOp`，模型规划接入见[后续路线](docs/ROADMAP.md)。
 - 首版 ASR 只做独立字幕审阅和 SRT，不做词级对齐、说话人分离或自动写入工程；语义检索、自动粗剪和模型 QA 尚未实现。
 - 当前 Provider 使用非流式生成；Bedrock 初版仅开放文本 Converse，Vertex 的短期 OAuth token 由部署环境提供；
 - 风格预设目前驱动画布、时长、标题、动效与音频增益，还不是完整剪辑决策语言；
 - 音频库尚未实现响度、BPM、波形、版权信息和向量检索；
-- JSON 存储适合 Demo，正式多任务版应换 SQLite/PostgreSQL 与任务队列；
+- SQLite 管理工程索引和技术验收队列。工程清单及审计日志继续以 JSON/JSONL 保存，原生渲染任务待接入持久队列。
 - FilmCraft、EffectCraft 都处于快速发展阶段，应通过 CLI/MCP 隔离版本变化，不要直接手改其工程 JSON。

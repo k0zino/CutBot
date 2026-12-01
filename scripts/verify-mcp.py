@@ -10,7 +10,9 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-BINARY = ROOT / 'target/debug/cutbot-harness'
+BINARY = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target') / 'debug' / (
+    'cutbot-harness.exe' if os.name == 'nt' else 'cutbot-harness'
+)
 
 
 class Mcp:
@@ -19,7 +21,7 @@ class Mcp:
         env['CUTBOT_DATA_DIR'] = str(data)
         self.process = subprocess.Popen(
             [str(BINARY), 'mcp'], cwd=ROOT, env=env,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8', bufsize=1,
         )
         self.next_id = 1
 
@@ -68,8 +70,9 @@ def main():
             listing = mcp.send('tools/list')
             tools = listing['result']['tools']
             names = {tool['name'] for tool in tools}
-            assert len(names) == len(tools) and len(tools) == 11, names
-            assert {'get_project_context', 'inspect_filmcraft_timeline', 'inspect_effectcraft_project', 'add_timeline_marker', 'sync_effectcraft', 'set_effectcraft_title'} <= names
+            assert len(names) == len(tools) and len(tools) == 13, names
+            assert {'get_project_context', 'inspect_filmcraft_timeline', 'inspect_effectcraft_project', 'add_timeline_marker',
+                    'apply_edit_batch', 'search_moments', 'sync_effectcraft', 'set_effectcraft_title'} <= names
             assert all(tool['inputSchema']['additionalProperties'] is False for tool in tools)
             assert all('readOnlyHint' in tool['annotations'] for tool in tools)
             for tool in tools:
@@ -118,32 +121,35 @@ def main():
             mcp.close()
 
     data = ROOT / 'data'
-    if (data / 'current-project').is_file():
+    real_native_inspection = False
+    if (data / 'cutbot.sqlite3').is_file() or (data / 'current-project').is_file():
         mcp = Mcp(data)
         try:
             mcp.send('initialize', {'protocolVersion': '2025-11-25', 'capabilities': {}, 'clientInfo': {'name': 'acceptance', 'version': '1'}})
             context = mcp.call('get_project_context')['structuredContent']
-            target = {'project_id': context['project']['id']}
-            timeline = mcp.call('inspect_filmcraft_timeline', target)
-            assert timeline['isError'] is False, timeline
-            sequence = timeline['structuredContent']['sequence']
-            assert sequence['settings']['frame_rate']['num'] >= 24
-            assert sequence['durationFrames'] > 0
-            assert timeline['structuredContent']['project_id'] == target['project_id']
-            effect = mcp.call('inspect_effectcraft_project', target)
-            assert effect['isError'] is False, effect
-            assert effect['structuredContent']['info']['activeComp']['name']
-            assert context['project']['revision'] >= 2
-            assert context['operations']
+            if context['project']:
+                target = {'project_id': context['project']['id']}
+                timeline = mcp.call('inspect_filmcraft_timeline', target)
+                assert timeline['isError'] is False, timeline
+                sequence = timeline['structuredContent']['sequence']
+                assert sequence['settings']['frame_rate']['num'] >= 24
+                assert sequence['durationFrames'] > 0
+                assert timeline['structuredContent']['project_id'] == target['project_id']
+                effect = mcp.call('inspect_effectcraft_project', target)
+                assert effect['isError'] is False, effect
+                assert effect['structuredContent']['info']['activeComp']['name']
+                assert context['project']['revision'] >= 2
+                assert context['operations']
+                real_native_inspection = True
         finally:
             mcp.close()
 
     print(json.dumps({
         'pass': True,
         'protocol_version': '2025-06-18 / 2025-11-25',
-        'tools': 11,
+        'tools': 13,
         'isolated_context': True,
-        'real_native_inspection': (data / 'current-project').is_file(),
+        'real_native_inspection': real_native_inspection,
         'write_tools_require_project_and_revision': True,
         'secret_fields_exposed': False,
     }, indent=2))

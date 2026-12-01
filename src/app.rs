@@ -9,11 +9,11 @@ use uuid::Uuid;
 use cutbot_harness::providers::{ModelRequest, ModelResponse, ProviderRegistry, ProviderStatus, RunBudget};
 
 use crate::{
-    adapters::{cutecube::{CuteCubeClient, RenderedAnimation}, effectcraft, filmcraft::{self, FilmCraftInput, HighlightClip}, media::{self, ExportSpec}},
+    adapters::{cutecube::{CuteCubeClient, RenderedAnimation}, effectcraft, filmcraft::{self, FilmCraftInput, HighlightClip}, media::{self, ExportSpec}, native_mcp::Transport},
     config::{Config, CuteCubeHealth, CuteCubeStatus, Health},
     adapters::filmcraft_live::LiveFilmCraft,
     domain::{Actor, Artifact, AudioItem, AudioKind, Bootstrap, DemoRequest, MarkerRequest, ProjectManifest, ProjectStatus, ProjectSummary, ProjectTarget, StateError, StylePreset},
-    motion::{self, Choice, HIGHLIGHT_END, HIGHLIGHT_START}, presets,
+    motion::{self, Choice, HIGHLIGHT_END, HIGHLIGHT_START}, native_state::{self, NativeRevisions}, presets,
     store::{atomic_write, Store},
     time::TICKS_PER_SECOND,
 };
@@ -90,7 +90,7 @@ impl AppState {
     pub async fn context(&self, project_id: Option<Uuid>) -> anyhow::Result<serde_json::Value> {
         let project = self.store.project_or_current(project_id).await?;
         let operations = match &project {
-            Some(project) => self.store.operations(project.id).await?,
+            Some(project) => self.store.committed_operations(project).await?,
             None => vec![],
         };
         let recent = operations.iter().rev().take(10).map(|operation| json!({
@@ -114,27 +114,33 @@ impl AppState {
 
     pub async fn audio_library(&self) -> anyhow::Result<Vec<AudioItem>> { self.store.library().await }
 
-    pub async fn inspect_filmcraft(&self, project_id: Option<Uuid>) -> anyhow::Result<serde_json::Value> {
+    pub async fn inspect_filmcraft(&self, project_id: Option<Uuid>, transport: Transport) -> anyhow::Result<serde_json::Value> {
         let _guard = self.store.lock_reads().await?;
         let project = self.store.project_or_current(project_id).await?.ok_or_else(|| anyhow::anyhow!("no current project"))?;
         let native = project.native.filmcraft.as_ref().ok_or_else(|| anyhow::anyhow!("FilmCraft project is missing"))?;
-        let sequence = filmcraft::inspect(&self.config, &native.path).await?;
-        Ok(json!({"project_id": project.id, "revision": project.revision, "path": native.path, "sequence": sequence}))
+        let native_revision = native_state::file_revision(&native.path).await?;
+        let sequence = filmcraft::inspect_via(&self.config, &native.path, transport).await?;
+        anyhow::ensure!(native_state::file_revision(&native.path).await? == native_revision, StateError::NativeFileChanged);
+        Ok(json!({"project_id":project.id,"revision":project.revision,"path":native.path,
+            "sequence":sequence,"transport":transport,"native_revision":native_revision}))
     }
 
-    pub async fn inspect_effectcraft(&self, project_id: Option<Uuid>) -> anyhow::Result<serde_json::Value> {
+    pub async fn inspect_effectcraft(&self, project_id: Option<Uuid>, transport: Transport) -> anyhow::Result<serde_json::Value> {
         let _guard = self.store.lock_reads().await?;
         let project = self.store.project_or_current(project_id).await?.ok_or_else(|| anyhow::anyhow!("no current project"))?;
         let native = project.native.effectcraft.as_ref().ok_or_else(|| anyhow::anyhow!("EffectCraft project is missing"))?;
-        let info = effectcraft::inspect(&self.config, &native.path).await?;
-        let editable_title = effectcraft::editable_title(&self.config, &native.path, &info).await?;
-        Ok(json!({"project_id": project.id, "revision": project.revision, "path": native.path, "info": info, "editable_title": editable_title}))
+        let native_revision = native_state::file_revision(&native.path).await?;
+        let info = effectcraft::inspect_via(&self.config, &native.path, transport).await?;
+        let editable_title = effectcraft::editable_title(&self.config, &native.path, &info, transport).await?;
+        anyhow::ensure!(native_state::file_revision(&native.path).await? == native_revision, StateError::NativeFileChanged);
+        Ok(json!({"project_id":project.id,"revision":project.revision,"path":native.path,
+            "info":info,"editable_title":editable_title,"transport":transport,"native_revision":native_revision}))
     }
 
-    pub async fn inspect_workspace(&self, project_id: Uuid, engine: &str) -> anyhow::Result<serde_json::Value> {
+    pub async fn inspect_workspace(&self, project_id: Uuid, engine: &str, transport: Transport) -> anyhow::Result<serde_json::Value> {
         match engine {
-            "filmcraft" => self.inspect_filmcraft(Some(project_id)).await,
-            "effectcraft" => self.inspect_effectcraft(Some(project_id)).await,
+            "filmcraft" => self.inspect_filmcraft(Some(project_id), transport).await,
+            "effectcraft" => self.inspect_effectcraft(Some(project_id), transport).await,
             _ => anyhow::bail!("unknown engine"),
         }
     }
@@ -142,20 +148,29 @@ impl AppState {
     pub async fn bootstrap(&self, project_id: Option<Uuid>) -> anyhow::Result<Bootstrap> {
         let project = self.store.project_or_current(project_id).await?;
         let operations = match &project {
-            Some(project) => self.store.operations(project.id).await?.into_iter()
-                .filter(|operation| operation.revision <= project.revision).collect(),
+            Some(project) => self.store.committed_operations(project).await?,
             None => vec![],
         };
         let projects = self.store.projects().await?.into_iter()
             .filter(|project| project.status == ProjectStatus::Ready)
             .map(|project| ProjectSummary { id: project.id, name: project.name, revision: project.revision })
             .collect();
+        let native_revisions = if let Some(active) = &project
+            && active.status == ProjectStatus::Ready
+            && let Ok(_guard) = self.store.lock_reads().await
+            && self.store.project(active.id).await?.revision == active.revision
+        {
+            NativeRevisions::read(active).await.ok()
+        } else {
+            None
+        };
         Ok(Bootstrap {
             presets: self.presets.clone(),
             library: self.store.library().await?,
             project,
             projects,
             operations,
+            native_revisions,
             health: self.health(),
         })
     }
@@ -363,7 +378,7 @@ impl AppState {
                 let render_source = if let RenderChange::Title { before, after } = change {
                     let previous = tokio::fs::read(&source.path).await?;
                     let info = effectcraft::inspect(&self.config, &source.path).await?;
-                    if effectcraft::editable_title(&self.config, &source.path, &info).await?.as_deref() != Some(before) {
+                    if effectcraft::editable_title(&self.config, &source.path, &info, Transport::Cli).await?.as_deref() != Some(before) {
                         return Err(StateError::NativeConflict.into());
                     }
                     // Save next to the original to preserve relative footage references.
@@ -388,7 +403,7 @@ impl AppState {
             }
             let new_preview = staging.join("preview.png");
             let new_export = staging.join("final.mp4");
-            let duration = filmcraft::refresh_outputs(&self.config, &filmcraft_project.path, &new_preview, &new_export).await?;
+            let output = filmcraft::refresh_outputs(&self.config, &filmcraft_project.path, &new_preview, &new_export).await?;
             install_with_history(&new_preview, &preview.path, &history, &mut installed).await?;
             install_with_history(&new_export, &export.path, &history, &mut installed).await?;
             if let Some((source, staged, previous)) = &title_edit {
@@ -398,12 +413,12 @@ impl AppState {
                 }
                 install_with_history(staged, source, &history, &mut installed).await?;
             }
-            Ok::<_, anyhow::Error>(duration)
+            Ok::<_, anyhow::Error>(output)
         }.await;
         if let Some((_, staged, _)) = title_edit { let _ = tokio::fs::remove_file(staged).await; }
         let _ = tokio::fs::remove_dir_all(&staging).await;
-        manifest.duration_ticks = match rendered {
-            Ok(duration) => duration,
+        let (duration, audit) = match rendered {
+            Ok(output) => output,
             Err(error) => {
                 let mut failures = Vec::new();
                 for (path, backup) in installed.into_iter().rev() {
@@ -415,6 +430,10 @@ impl AppState {
                     else { Err(error.context(format!("could not restore artifacts: {}", failures.join("; ")))) };
             }
         };
+        manifest.duration_ticks = duration;
+        if let Some(video) = manifest.artifacts.iter_mut().find(|artifact| artifact.role == "preview_video") {
+            audit.record_in(&mut video.metadata);
+        }
         let (kind, summary, title_change) = match change {
             RenderChange::Timeline => ("timeline.render", "已从 .fcproj 重新生成并验收成片", None),
             RenderChange::SyncEffect => ("effectcraft.sync", "已从 .ecproj 重渲动效并验收成片", None),
@@ -429,12 +448,9 @@ impl AppState {
     pub async fn add_marker_as(&self, target: ProjectTarget, actor: Actor, request: MarkerRequest) -> anyhow::Result<ProjectManifest> {
         let _guard = self.store.lock_writes().await?;
         let manifest = self.store.ready_project_at(target).await?;
-        anyhow::ensure!(request.ticks >= 0 && request.ticks <= manifest.duration_ticks, "marker is outside the timeline");
-        anyhow::ensure!(!request.name.trim().is_empty() && request.name.len() <= 200 && request.comment.len() <= 2_000,
-            "invalid marker name or comment length");
+        request.validate(manifest.duration_ticks)?;
         let native = manifest.native.filmcraft.as_ref().ok_or_else(|| anyhow::anyhow!("FilmCraft project is missing"))?;
-        let author = match actor { Actor::Ai => "CutBot Agent Review", _ => "CutBot Human Review" };
-        let result = filmcraft::add_marker(&self.config, &native.path, &request, author).await?;
+        let result = filmcraft::add_marker(&self.config, &native.path, &request, actor).await?;
         let (manifest, _) = self.store.record(
             manifest, actor, "timeline.marker.add",
             format!("写入审阅标记「{}」", request.name), json!({"request":request,"result":result}),
@@ -498,6 +514,7 @@ impl AppState {
     }
 
     pub async fn open_native(&self, project_id: Uuid, engine: &str) -> anyhow::Result<String> {
+        let _guard = if engine == "filmcraft" { Some(self.store.lock_reads().await?) } else { None };
         let project = self.store.project(project_id).await?;
         let (desktop, artifact) = match engine {
             "filmcraft" => (self.config.filmcraft.desktop.as_ref(), project.native.filmcraft.as_ref()),

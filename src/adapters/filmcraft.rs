@@ -1,11 +1,12 @@
-use std::path::Path;
+use std::{collections::{BTreeMap, HashSet}, path::Path};
 
+use anyhow::Context;
 use serde_json::{json, Value};
 
 use crate::{
-    adapters::{media::{self, ExportSpec}, process::{run, run_json, run_json_lines}},
+    adapters::{media::{self, ExportSpec}, native_mcp::{self, Transport}, process::{run, run_json, run_json_lines}},
     config::Config,
-    domain::{Artifact, AudioItem, MarkerRequest, StylePreset},
+    domain::{Actor, Artifact, AudioItem, MarkerRequest, StateError, StylePreset},
     motion::HIGHLIGHT_START,
     time::TICKS_PER_SECOND,
 };
@@ -33,6 +34,23 @@ pub struct FilmCraftOutput {
     pub export: Artifact,
     pub clip_count: usize,
     pub highlight: Option<Value>,
+}
+
+pub struct ExportAudit {
+    warning_count: Option<usize>,
+    offline_media_count: Option<usize>,
+}
+
+impl ExportAudit {
+    pub fn record_in(self, metadata: &mut BTreeMap<String, String>) {
+        for (key, count) in [("export_warning_count", self.warning_count), ("offline_media_count", self.offline_media_count)] {
+            if let Some(count) = count {
+                metadata.insert(key.into(), count.to_string());
+            } else {
+                metadata.remove(key);
+            }
+        }
+    }
 }
 
 pub async fn create_project(config: &Config, input: FilmCraftInput<'_>) -> anyhow::Result<FilmCraftOutput> {
@@ -136,7 +154,9 @@ pub async fn create_project(config: &Config, input: FilmCraftInput<'_>) -> anyho
             .ok_or_else(|| anyhow::anyhow!("FilmCraft did not place the expected highlight on V3"))?;
         Some(json!({"track":"V3","clip":clip["clip"],"start_ticks":clip["start"],"end_ticks":clip["end"]}))
     } else { None };
-    render_outputs(config, &fcproj, &preview, &export, spec, native_duration).await?;
+    let audit = render_outputs(config, &fcproj, &preview, &export, spec, native_duration).await?;
+    let mut export_metadata = BTreeMap::new();
+    audit.record_in(&mut export_metadata);
 
     Ok(FilmCraftOutput {
         project: Artifact {
@@ -144,7 +164,7 @@ pub async fn create_project(config: &Config, input: FilmCraftInput<'_>) -> anyho
             metadata: [("sequence".into(), "Main".into())].into_iter().collect(),
         },
         preview: Artifact { role: "preview_image".into(), provider: "filmcraft".into(), path: preview, metadata: Default::default() },
-        export: Artifact { role: "preview_video".into(), provider: "filmcraft".into(), path: export, metadata: Default::default() },
+        export: Artifact { role: "preview_video".into(), provider: "filmcraft".into(), path: export, metadata: export_metadata },
         clip_count,
         highlight,
     })
@@ -153,6 +173,13 @@ pub async fn create_project(config: &Config, input: FilmCraftInput<'_>) -> anyho
 pub async fn inspect(config: &Config, project: &Path) -> anyhow::Result<Value> {
     let cli = config.filmcraft_cli()?;
     run_json(cli, &strings(&["--project", &project.to_string_lossy(), "inspect", "sequence"])).await
+}
+
+pub async fn inspect_via(config: &Config, project: &Path, transport: Transport) -> anyhow::Result<Value> {
+    match transport {
+        Transport::Cli => inspect(config, project).await,
+        Transport::Mcp => native_mcp::call(config.filmcraft_cli()?, project, "sequence_inspect", json!({})).await,
+    }
 }
 
 fn bounded_duration(project: &Value, item: &Value, start: i64, end: i64) -> anyhow::Result<i64> {
@@ -165,7 +192,7 @@ fn bounded_duration(project: &Value, item: &Value, start: i64, end: i64) -> anyh
     Ok(duration)
 }
 
-fn sequence_spec(sequence: &Value) -> anyhow::Result<(ExportSpec, i64)> {
+pub fn sequence_spec(sequence: &Value) -> anyhow::Result<(ExportSpec, i64)> {
     let settings = &sequence["settings"];
     let spec = (|| Some(ExportSpec {
         width: u32::try_from(settings["width"].as_u64()?).ok()?,
@@ -179,13 +206,13 @@ fn sequence_spec(sequence: &Value) -> anyhow::Result<(ExportSpec, i64)> {
     Ok((spec, duration))
 }
 
-pub async fn refresh_outputs(config: &Config, project: &Path, preview: &Path, export: &Path) -> anyhow::Result<i64> {
+pub async fn refresh_outputs(config: &Config, project: &Path, preview: &Path, export: &Path) -> anyhow::Result<(i64, ExportAudit)> {
     let (spec, duration) = sequence_spec(&inspect(config, project).await?)?;
-    render_outputs(config, project, preview, export, spec, duration).await?;
-    Ok(duration)
+    let audit = render_outputs(config, project, preview, export, spec, duration).await?;
+    Ok((duration, audit))
 }
 
-async fn render_outputs(config: &Config, project: &Path, preview: &Path, export: &Path, spec: ExportSpec, duration: i64) -> anyhow::Result<()> {
+async fn render_outputs(config: &Config, project: &Path, preview: &Path, export: &Path, spec: ExportSpec, duration: i64) -> anyhow::Result<ExportAudit> {
     let cli = config.filmcraft_cli()?;
     let preview_time = if duration > 3 * TICKS_PER_SECOND / 2 { "1.5" } else { "0" };
     run(cli, &strings(&[
@@ -193,18 +220,22 @@ async fn render_outputs(config: &Config, project: &Path, preview: &Path, export:
         "--out", &preview.to_string_lossy(),
     ])).await?;
     anyhow::ensure!(tokio::fs::metadata(preview).await?.len() > 0, "FilmCraft produced an empty preview");
-    run_json(cli, &strings(&[
+    let receipt = run_json(cli, &strings(&[
         "--project", &project.to_string_lossy(), "export", &export.to_string_lossy(),
         "--format", "h264", "--range", "entire", "--scale", "1", "--quality", "75",
     ])).await?;
-    media::verify_export(config, export, spec).await
+    media::verify_export(config, export, spec).await?;
+    Ok(ExportAudit {
+        warning_count: receipt["warnings"].as_array().map(Vec::len),
+        offline_media_count: receipt["offlineMedia"].as_array().map(Vec::len),
+    })
 }
 
-pub async fn add_marker(config: &Config, project: &Path, marker: &MarkerRequest, author: &str) -> anyhow::Result<Value> {
+pub async fn add_marker(config: &Config, project: &Path, marker: &MarkerRequest, actor: Actor) -> anyhow::Result<Value> {
     let cli = config.filmcraft_cli()?;
     let result = run_json(cli, &strings(&[
         "--project", &project.to_string_lossy(), "--save", "exec", "markers.add",
-        &json!({"target":"program","time":marker.ticks,"name":marker.name,"comment":marker.comment,"author":author,"color":"#FFB86C"}).to_string(),
+        &marker_params(marker, review_author(actor)).to_string(),
     ])).await?;
     let id = result["marker"].as_u64().ok_or_else(|| anyhow::anyhow!("FilmCraft did not return a marker ID"))?;
     let sequence = inspect(config, project).await?;
@@ -212,6 +243,86 @@ pub async fn add_marker(config: &Config, project: &Path, marker: &MarkerRequest,
         .filter(|saved| saved["name"] == marker.name && saved["start"] == marker.ticks)
         .ok_or_else(|| anyhow::anyhow!("FilmCraft did not save the requested review marker"))?;
     Ok(saved.clone())
+}
+
+/// Apply one CLI script to a private copy, then verify the saved sequence and each result.
+pub async fn add_review_markers(
+    config: &Config,
+    staged: &Path,
+    sequence_id: u64,
+    markers: &[&MarkerRequest],
+    actor: Actor,
+    transport: Transport,
+) -> anyhow::Result<Vec<Value>> {
+    let cli = config.filmcraft_cli()?;
+    let author = review_author(actor);
+    let before = inspect(config, staged).await.context("FilmCraft could not inspect the staged timeline")?;
+    anyhow::ensure!(before["id"] == sequence_id, StateError::FilmCraftConflict);
+    let duration = before["duration"].as_i64().context("FilmCraft did not report the sequence duration")?;
+    for marker in markers {
+        marker.validate(duration)?;
+    }
+    let original = before["markers"].as_array().context("FilmCraft did not report the original markers")?;
+    let mut ids: HashSet<_> = original.iter().filter_map(|marker| marker["id"].as_u64()).collect();
+
+    let steps = markers.iter().map(|marker| json!({"id":"markers.add","params":marker_params(marker, author)})).collect();
+    let results = execute_marker_batch(cli, staged, steps, transport).await?;
+    anyhow::ensure!(results.len() == markers.len(), "FilmCraft did not report a result for every marker");
+
+    let after = inspect(config, staged).await.context("FilmCraft could not read back the saved marker batch")?;
+    for field in ["id", "duration", "settings", "video", "audio"] {
+        anyhow::ensure!(after[field] == before[field], "FilmCraft changed the sequence {field} during marker editing");
+    }
+    let saved = after["markers"].as_array().context("FilmCraft did not report the saved markers")?;
+    anyhow::ensure!(saved.len() == original.len() + markers.len() && original.iter().all(|marker| saved.contains(marker)),
+        "FilmCraft did not preserve the original markers alongside the batch");
+
+    results.iter().zip(markers).enumerate().map(|(index, (result, marker))| {
+        let line = index + 1;
+        anyhow::ensure!(result["ok"] == true, "FilmCraft did not apply marker {line}");
+        let id = result["result"]["marker"].as_u64().filter(|id| ids.insert(*id))
+            .with_context(|| format!("FilmCraft did not return a new marker ID for operation {line}"))?;
+        saved.iter().find(|entry| entry["id"] == id && entry["start"] == marker.ticks
+            && entry["name"] == marker.name && entry["comment"] == marker.comment && entry["author"] == author)
+            .cloned().with_context(|| format!("FilmCraft did not save the requested fields for marker {line}"))
+    }).collect()
+}
+
+async fn execute_marker_batch(cli: &Path, staged: &Path, mut steps: Vec<Value>, transport: Transport) -> anyhow::Result<Vec<Value>> {
+    if transport == Transport::Mcp {
+        steps.push(json!({"id":"file.save","params":{}}));
+        let count = steps.len();
+        let mut reply = native_mcp::call(cli, staged, "command_batch", json!({"steps":steps,"stop_on_error":true})).await?;
+        anyhow::ensure!(reply["completed"] == count && reply["failed"] == 0, "FilmCraft did not complete the native batch");
+        let mut results: Vec<Value> = serde_json::from_value(reply["results"].take())?;
+        anyhow::ensure!(results.len() == count && results.pop().is_some_and(|result| result["ok"] == true),
+            "FilmCraft did not report a successful save");
+        return Ok(results);
+    }
+    let commands = tempfile::Builder::new().suffix(".jsonl").tempfile()?.into_temp_path();
+    let mut script = Vec::new();
+    for step in steps {
+        serde_json::to_writer(&mut script, &step)?;
+        script.push(b'\n');
+    }
+    tokio::fs::write(&commands, script).await?;
+    let results = run_json_lines(cli, &strings(&[
+        "--project", &staged.to_string_lossy(), "--save", "run", &commands.to_string_lossy(),
+    ])).await.context("FilmCraft could not apply the marker batch to the staged timeline")?;
+    anyhow::ensure!(results.iter().enumerate().all(|(index, result)| result["id"] == "markers.add" && result["line"] == index + 1),
+        "FilmCraft reported out-of-order marker results");
+    Ok(results)
+}
+
+fn marker_params(marker: &MarkerRequest, author: &str) -> Value {
+    json!({"target":"program","time":marker.ticks,"name":marker.name,"comment":marker.comment,"author":author,"color":"#FFB86C"})
+}
+
+fn review_author(actor: Actor) -> &'static str {
+    match actor {
+        Actor::Ai => "CutBot Agent Review",
+        _ => "CutBot Human Review",
+    }
 }
 
 fn strings(args: &[&str]) -> Vec<String> { args.iter().map(|arg| (*arg).to_owned()).collect() }

@@ -58,7 +58,9 @@ claude mcp add cutbot -- /absolute/path/to/CutBot/target/release/cutbot-harness 
 | `list_audio_library` | 只读 | 按音乐/音效、关键词、limit 检索本机音频库 |
 | `inspect_filmcraft_timeline` | 只读 | 调用 FilmCraft CLI 读取真实 sequence：轨道、clips、标记、帧率 |
 | `inspect_effectcraft_project` | 只读 | 调用 EffectCraft CLI 读取合成和图层，返回 `editable_title`（不支持时为 `null`） |
+| `search_moments` | 只读 | 按关键词和整数 ticks 范围读取片段、标记与所选字幕的局部证据 |
 | `add_timeline_marker` | 写 | 向 `.fcproj` 写审阅标记；ticks 为单位，revision 增加 |
+| `apply_edit_batch` | 写 | 批量提交版本化审阅标记，回读原生结果并保存幂等回执 |
 | `refresh_timeline_outputs` | 写 | 从指定 `.fcproj` 重建并验收 `preview.png` 与 `final.mp4` |
 | `sync_effectcraft` | 写 | 从保存的 `.ecproj` 重渲透明动效并更新 FilmCraft 成片 |
 | `set_effectcraft_title` | 写 | 比对 `expected_title` 后修改受支持的片头文字，回读原生属性并重新验收成片 |
@@ -74,7 +76,7 @@ claude mcp add cutbot -- /absolute/path/to/CutBot/target/release/cutbot-harness 
 get_project_context
   → inspect_filmcraft_timeline / inspect_effectcraft_project
   → 由 Agent 决定操作
-  → add_timeline_marker / set_effectcraft_title / refresh_timeline_outputs / sync_effectcraft
+  → add_timeline_marker / apply_edit_batch / set_effectcraft_title / refresh_timeline_outputs / sync_effectcraft
   → get_operation_log 确认 revision
 ```
 
@@ -97,6 +99,36 @@ ticks = seconds * 254016000000
 
 改片头时先从 `inspect_effectcraft_project` 读取 `editable_title`，并把它原样传给 `set_effectcraft_title` 的 `expected_title`，将新文字传给 `title`。如果读回 `null`，用原生编辑器完成修改后再回同步。工作台会显示已提交的文字前后对比，标记亦可定位到实际播放位置。
 
+## 批量审阅标记
+
+保存并关闭 FilmCraft 桌面工程。用 `inspect_filmcraft_timeline` 取得 `sequence.id`、`revision` 和 `native_revision`，再调用 `apply_edit_batch`。将读到的 `native_revision` 作为 `expected_native_revision` 提交可检测原件在基线读取后的变化。
+
+```json
+{
+  "project_id": "c26c09ac-fd5b-4c89-b9f2-340a0edfba5c",
+  "schema_version": 1,
+  "expected_revision": 2,
+  "sequence_id": 7,
+  "idempotency_key": "2817bc9d-02df-4d30-8e61-1d2571a90c34",
+  "operations": [
+    {"op": "add_review_marker", "name": "核对片头", "ticks": 254016000000},
+    {"op": "add_review_marker", "name": "检查转场", "ticks": 508032000000, "comment": "复核遮挡"}
+  ]
+}
+```
+
+版本 1 一次接收 1–32 个 `add_review_marker`。CutBot 在同目录的临时副本上执行整批，逐条回读标记后提交一个 revision。回执包含提交 ID `operation_id`、`actor`、`base_revision`、提交后的 `revision`，以及按请求顺序排列的原生标记 `results`。本地 HTTP 使用 `POST /api/projects/{project_id}/edit-ops`。将 `project_id` 放入路径，其余字段放在 JSON 正文。来源记为人工。
+
+如果提交后连接断开，在同一入口用原参数和幂等键重试会返回原回执，包括原提交的 revision。给不同内容或不同来源重复使用该工程的幂等键会返回 `idempotency_conflict`。使用新键时仍需提供当前 revision。进程在发布期间退出后，下一次持锁访问会先恢复已验证的提交。
+
+两个原生检查工具和 FilmCraft 的 `apply_edit_batch` 接受 `transport: "mcp"`。检查分支使用对应引擎的 stdio MCP，批处理分支在临时副本中执行并保存，然后用 CLI 回读。省略时使用 CLI。HTTP 检查入口也支持 `?transport=mcp`。
+
+## 按时间检索
+
+`search_moments` 需要 `project_id` 和 `expected_revision`，接受 `query`、`start_ticks`、`end_ticks`、`limit` 和 `subtitle_id`。关键词按空格拆分后匹配片段名、轨道、标记和字幕文本。查询默认覆盖活动序列，区间片段按重叠检索，点标记包含范围结束点。字幕由调用方显式选择。
+
+结果携带序列 ID、基础时长、帧率、原生文件指纹和可选字幕 revision。每次默认返回最多 20 条，`limit` 可设为 1–100。HTTP 可用 `GET /api/projects/{project_id}/moments`，其余字段使用查询参数。
+
 ## 并发与安全
 
 - 改片头、回同步和重新渲染会替换媒体，旧产物留在 `history/`。调用前保存并关闭两个桌面工程；写审阅标记前也应关闭 FilmCraft 桌面工程。
@@ -108,7 +140,7 @@ ticks = seconds * 254016000000
 
 ## 当前边界
 
-这是**语义级外部 Agent 桥**，已覆盖上下文、原生检查、标记、渲染、EffectCraft 回同步和 CuteCube 搜索。通用 `apply_edit_ops`、完整撤销/重做、按任务路由的模型规划尚未暴露为 MCP 工具；这些属于下一阶段的 EditOps 协议。
+这是**语义级外部 Agent 桥**，已覆盖上下文、原生检查、单条与批量标记、渲染、EffectCraft 回同步和 CuteCube 搜索。扩展 EditOp 类型、撤销／重做和模型规划参见[后续路线](ROADMAP.md)。
 
 ## 验证
 
@@ -121,7 +153,7 @@ python3 scripts/verify-mcp.py
 
 - 启动真实 `cutbot-harness mcp` 子进程；
 - 协商 `2025-06-18` 与 `2025-11-25`；
-- 验证 11 个工具、严格 Schema 和 annotations；
+- 验证 13 个工具、严格 Schema 和 annotations。
 - 在隔离数据目录读取空工程与内置音频；
 - 在真实 `data/` 工程上调用 FilmCraft / EffectCraft inspect；
 - 验证未知参数、未知方法和工具错误的返回形状；
