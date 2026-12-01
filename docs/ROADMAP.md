@@ -19,14 +19,14 @@
 - [x] 预设导出裁切配乐和音效，校验原生时间线与成片帧数、帧率、编码和音轨；
 - [x] 定义版本化 `EditOp`，首版已支持 FilmCraft 审阅标记批处理、原生回读和按工程保存的幂等回执。
 - [x] 项目目录和默认工程索引迁移到 SQLite，首次打开导入旧工作区。保留 JSON 清单、操作日志和可导出的工程清单包。
-- [ ] 扩展通用持久任务队列。技术验收和 FilmCraft 重渲已接入。重渲可在发布前取消或超时，重启后可复用已验收的暂存媒体并恢复一次性发布。动效回同步、首次成片和长素材分析的阶段恢复待接入。
+- [ ] 扩展通用持久任务队列。技术验收、FilmCraft 重渲、EffectCraft 回同步和本地样片生成已接入。重启后可复用已验收的中间媒体。长素材分析与 CuteCube 远端渲染回执的恢复待接入。
 - [x] CutBot stdio MCP：工程上下文、FilmCraft/EffectCraft 原生检查、标记、重新渲染、回同步、CuteCube 搜索；
 - [x] FilmCraft / EffectCraft stdio MCP headless 回读已实测。FilmCraft 批量标记可通过 MCP 写入隔离副本并用 CLI 回读。调用方可显式选择传输方式。
 - [x] FilmCraft 预览副本的 control channel：Program 取帧、选区与传输控制，原件不进入双写；
 - [ ] 为原件建立 native 写入租约及版本冲突协议，再开放会话内的持久剪辑命令；
 - [x] 工作台按原生文件 SHA-256 检测外部保存并刷新视图。批量标记可携带先前读到的原生指纹，文件已经变化时返回冲突。
 - [x] 结构化技术验收覆盖 FilmCraft 素材链接、EffectCraft 素材状态、成片帧数与帧率、Alpha、响度、字幕边界和引擎导出警告。工作台和 CLI 可分别查看结果。
-- [ ] 为 CuteCube、EffectCraft、FilmCraft 设置独立并发与资源预算。
+- [x] CuteCube、EffectCraft 和 FilmCraft 各有独立的跨进程渲染锁和执行时限。时限可单独配置。
 
 **完成标准**：同一组操作在 headless 和 bridge 路径得到一致原生状态，重复执行不会重复剪辑，崩溃后可恢复。
 

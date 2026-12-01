@@ -1,12 +1,14 @@
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     adapters::{native_mcp::{self, Transport}, process::{run, run_json}},
-    config::Config, domain::{Artifact, StylePreset}, store::atomic_json,
+    config::Config, domain::{Artifact, StylePreset}, engine_budget::{self, Engine}, store::atomic_json,
 };
 
+#[derive(Deserialize, Serialize)]
 pub struct EffectCraftOutput {
     pub project: Artifact,
     pub movie: Artifact,
@@ -175,17 +177,19 @@ async fn render_alpha(config: &Config, ecproj: &Path, comp: &str, movie: &Path) 
 }
 
 pub async fn render_highlight(config: &Config, ecproj: &Path, movie: &Path) -> anyhow::Result<()> {
-    render_alpha(config, ecproj, HIGHLIGHT_COMP, movie).await
+    engine_budget::render(&config.data_dir, Engine::EffectCraft, render_alpha(config, ecproj, HIGHLIGHT_COMP, movie)).await
 }
 
 pub async fn render_project(config: &Config, ecproj: &Path, movie: &Path, preview: &Path) -> anyhow::Result<()> {
-    render_alpha(config, ecproj, TITLE_COMP, movie).await?;
-    run(config.effectcraft_cli()?, &strings(&[
-        "--project", &ecproj.to_string_lossy(), "render-frame", "--comp", TITLE_COMP,
-        "--time", "1.5", "--max-side", "960", "--transparent",
-        "--out", &preview.to_string_lossy(), "--json",
-    ])).await?;
-    Ok(())
+    engine_budget::render(&config.data_dir, Engine::EffectCraft, async {
+        render_alpha(config, ecproj, TITLE_COMP, movie).await?;
+        run(config.effectcraft_cli()?, &strings(&[
+            "--project", &ecproj.to_string_lossy(), "render-frame", "--comp", TITLE_COMP,
+            "--time", "1.5", "--max-side", "960", "--transparent",
+            "--out", &preview.to_string_lossy(), "--json",
+        ])).await?;
+        Ok(())
+    }).await
 }
 
 fn strings(args: &[&str]) -> Vec<String> { args.iter().map(|arg| (*arg).to_owned()).collect() }

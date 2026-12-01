@@ -8,10 +8,9 @@ use uuid::Uuid;
 
 use crate::{
     app::AppState,
-    domain::{ProjectTarget, StateError},
-    qa,
+    domain::{Actor, DemoRequest, ProjectTarget, StateError},
+    project_compile, project_render, qa,
     store::Store,
-    timeline_render,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -23,6 +22,8 @@ const DEFAULT_RENDER_TIMEOUT: u64 = 900;
 pub enum Kind {
     Qa,
     TimelineRender,
+    EffectSync,
+    ProjectCompile,
 }
 
 impl Kind {
@@ -30,20 +31,24 @@ impl Kind {
         match self {
             Self::Qa => "qa",
             Self::TimelineRender => "timeline_render",
+            Self::EffectSync => "effect_sync",
+            Self::ProjectCompile => "project_compile",
         }
     }
 
     fn not_found(self, id: Uuid) -> StateError {
         match self {
             Self::Qa => StateError::QaJobNotFound(id),
-            Self::TimelineRender => StateError::RenderJobNotFound(id),
+            Self::TimelineRender | Self::EffectSync | Self::ProjectCompile => {
+                StateError::RenderJobNotFound(id)
+            }
         }
     }
 
     fn timeout(self) -> &'static str {
         match self {
             Self::Qa => "qa_timeout",
-            Self::TimelineRender => "render_timeout",
+            Self::TimelineRender | Self::EffectSync | Self::ProjectCompile => "render_timeout",
         }
     }
 }
@@ -87,6 +92,8 @@ pub struct Job {
     publishing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effectcraft_revision: Option<String>,
     report: Option<Value>,
     error: Option<String>,
 }
@@ -102,6 +109,7 @@ pub async fn enqueue(store: &Store, project_id: Uuid, request: Request) -> anyho
 pub async fn enqueue_render(
     store: &Store,
     project_id: Uuid,
+    kind: Kind,
     request: RenderRequest,
 ) -> anyhow::Result<Job> {
     anyhow::ensure!(
@@ -113,7 +121,26 @@ pub async fn enqueue_render(
         subtitle_id: None,
         timeout_seconds: request.timeout_seconds,
     };
-    enqueue_job(store, project_id, Kind::TimelineRender, request).await
+    enqueue_job(store, project_id, kind, request).await
+}
+
+pub async fn enqueue_compile(state: &AppState, request: DemoRequest) -> anyhow::Result<Job> {
+    let _guard = state.store.lock_writes().await?;
+    let project = project_compile::reserve(state, &request).await?;
+    let payload = Request {
+        expected_revision: project.revision,
+        subtitle_id: None,
+        timeout_seconds: DEFAULT_RENDER_TIMEOUT,
+    };
+    insert_job(
+        &state.store,
+        project.id,
+        project.id,
+        Kind::ProjectCompile,
+        payload,
+        (None, None),
+    )
+    .await
 }
 
 async fn enqueue_job(
@@ -128,18 +155,41 @@ async fn enqueue_job(
         expected_revision: request.expected_revision,
     };
     let project = store.ready_project_at(target).await?;
-    let native = if kind == Kind::TimelineRender {
-        Some(timeline_render::native_revision(&project).await?)
+    let native = if kind != Kind::Qa {
+        Some(project_render::native_revision(&project, "filmcraft").await?)
     } else {
         None
     };
-    let id = Uuid::new_v4();
+    let effectcraft = if kind == Kind::EffectSync {
+        Some(project_render::native_revision(&project, "effectcraft").await?)
+    } else {
+        None
+    };
+    insert_job(
+        store,
+        Uuid::new_v4(),
+        project_id,
+        kind,
+        request,
+        (native, effectcraft),
+    )
+    .await
+}
+
+async fn insert_job(
+    store: &Store,
+    id: Uuid,
+    project_id: Uuid,
+    kind: Kind,
+    request: Request,
+    (native, effectcraft): (Option<String>, Option<String>),
+) -> anyhow::Result<Job> {
     let payload = serde_json::to_string(&request)?;
     store.database.run(move |db| {
         db.execute(
-            "INSERT INTO project_jobs (id, project_id, request, state, created_at_ms, kind, native_revision)
-             VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6)",
-            params![id.to_string(), project_id.to_string(), payload, now(), kind.as_str(), native],
+            "INSERT INTO project_jobs (id, project_id, request, state, created_at_ms, kind, native_revision, effectcraft_revision)
+             VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7)",
+            params![id.to_string(), project_id.to_string(), payload, now(), kind.as_str(), native, effectcraft],
         )?;
         lookup(db, project_id, id, kind)
     }).await
@@ -162,8 +212,21 @@ pub async fn latest(store: &Store, project_id: Uuid, kind: Kind) -> anyhow::Resu
     }).await
 }
 
+pub async fn latest_compile(store: &Store) -> anyhow::Result<Option<Job>> {
+    store.database.run(|db| {
+        let id: Option<String> = db.query_row(
+            "SELECT id FROM project_jobs WHERE kind = 'project_compile' ORDER BY created_at_ms DESC, rowid DESC LIMIT 1",
+            [], |row| row.get(0),
+        ).optional()?;
+        id.map(|id| {
+            let id = Uuid::parse_str(&id)?;
+            lookup(db, id, id, Kind::ProjectCompile)
+        }).transpose()
+    }).await
+}
+
 pub async fn cancel(store: &Store, project_id: Uuid, id: Uuid, kind: Kind) -> anyhow::Result<Job> {
-    store
+    let job = store
         .database
         .run(move |db| {
             db.execute(
@@ -175,16 +238,20 @@ pub async fn cancel(store: &Store, project_id: Uuid, id: Uuid, kind: Kind) -> an
             )?;
             lookup(db, project_id, id, kind)
         })
-        .await
+        .await?;
+    if job.kind == Kind::ProjectCompile && job.state == "cancelled" {
+        project_compile::clean_checkpoints(store, project_id).await;
+    }
+    Ok(job)
 }
 
 fn lookup(connection: &Connection, project_id: Uuid, id: Uuid, kind: Kind) -> anyhow::Result<Job> {
-    let (request, state, created_at_ms, started_at_ms, finished_at_ms, cancel_requested, report, error, publishing, native_revision) = connection.query_row(
-        "SELECT request, state, created_at_ms, started_at_ms, finished_at_ms, cancel_requested, report, error, publishing, native_revision
+    let (request, state, created_at_ms, started_at_ms, finished_at_ms, cancel_requested, report, error, publishing, native_revision, effectcraft_revision) = connection.query_row(
+        "SELECT request, state, created_at_ms, started_at_ms, finished_at_ms, cancel_requested, report, error, publishing, native_revision, effectcraft_revision
          FROM project_jobs WHERE id = ?1 AND project_id = ?2 AND kind = ?3",
         params![id.to_string(), project_id.to_string(), kind.as_str()],
         |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?,
-            row.get(4)?, row.get(5)?, row.get::<_, Option<String>>(6)?, row.get(7)?, row.get(8)?, row.get(9)?)),
+            row.get(4)?, row.get(5)?, row.get::<_, Option<String>>(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?)),
     ).optional()?.ok_or_else(|| kind.not_found(id))?;
     Ok(Job {
         id,
@@ -197,6 +264,7 @@ fn lookup(connection: &Connection, project_id: Uuid, id: Uuid, kind: Kind) -> an
         cancel_requested,
         publishing,
         native_revision,
+        effectcraft_revision,
         error,
         request: serde_json::from_str(&request)?,
         report: report.map(|text| serde_json::from_str(&text)).transpose()?,
@@ -210,7 +278,10 @@ pub async fn worker(state: Arc<AppState>) {
         if let Ok(_lease) = state.store.lock_job_worker().await
             && let Err(error) = run_next(&state).await
         {
-            if !matches!(error.downcast_ref::<StateError>(), Some(StateError::Busy)) {
+            if !matches!(
+                error.downcast_ref::<StateError>(),
+                Some(StateError::Busy | StateError::EngineBusy(_))
+            ) {
                 eprintln!("CutBot could not update its local project queue");
             }
         }
@@ -236,6 +307,8 @@ async fn claim(store: &Store) -> anyhow::Result<Option<Job>> {
             let kind = match kind.as_str() {
                 "qa" => Kind::Qa,
                 "timeline_render" => Kind::TimelineRender,
+                "effect_sync" => Kind::EffectSync,
+                "project_compile" => Kind::ProjectCompile,
                 _ => anyhow::bail!("unknown project job kind"),
             };
             tx.execute(
@@ -254,7 +327,7 @@ async fn run_next(state: &AppState) -> anyhow::Result<()> {
         return Ok(());
     };
     if job.publishing {
-        return publish_render(state, &job).await;
+        return publish(state, &job).await;
     }
     if job.cancel_requested {
         return finish_job(&state.store, &job, "cancelled", None, None).await;
@@ -279,16 +352,22 @@ async fn run_next(state: &AppState) -> anyhow::Result<()> {
             Kind::Qa => Ok(Some(serde_json::to_string(
                 &qa::inspect(state, target, job.request.subtitle_id).await?,
             )?)),
-            Kind::TimelineRender => {
-                timeline_render::prepare(state, target, job.id, job.native_revision()?).await?;
+            Kind::TimelineRender | Kind::EffectSync => {
+                let _guard = state.store.lock_reads().await?;
+                let project = state.store.ready_project_at(target).await?;
+                project_render::prepare(state, &project, job.id, job.render_inputs()?).await?;
                 Ok::<_, anyhow::Error>(None)
+            }
+            Kind::ProjectCompile => {
+                project_compile::prepare(state, job.project_id).await?;
+                Ok(None)
             }
         }
     };
     tokio::select! {
         result = tokio::time::timeout(remaining, work) => match result {
             Ok(Ok(Some(report))) => finish_job(&state.store, &job, "succeeded", Some(report), None).await,
-            Ok(Ok(None)) => publish_render(state, &job).await,
+            Ok(Ok(None)) => publish(state, &job).await,
             Ok(Err(error)) => fail_job(&state.store, &job, error).await,
             Err(_) => finish_job(&state.store, &job, "timed_out", None, Some(job.kind.timeout())).await,
         },
@@ -300,10 +379,20 @@ async fn run_next(state: &AppState) -> anyhow::Result<()> {
 }
 
 impl Job {
-    fn native_revision(&self) -> anyhow::Result<&str> {
-        self.native_revision
+    fn render_inputs(&self) -> anyhow::Result<project_render::Inputs<'_>> {
+        let filmcraft = self
+            .native_revision
             .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("render job has no native revision"))
+            .ok_or_else(|| anyhow::anyhow!("render job has no native revision"))?;
+        let effectcraft = self.effectcraft_revision.as_deref();
+        anyhow::ensure!(
+            self.kind != Kind::EffectSync || effectcraft.is_some(),
+            "sync job has no EffectCraft revision"
+        );
+        Ok(project_render::Inputs {
+            filmcraft,
+            effectcraft,
+        })
     }
 
     fn deadline(&self) -> i64 {
@@ -313,10 +402,13 @@ impl Job {
     }
 }
 
-async fn publish_render(state: &AppState, job: &Job) -> anyhow::Result<()> {
+async fn publish(state: &AppState, job: &Job) -> anyhow::Result<()> {
     let store = &state.store;
     let guard = store.lock_writes().await?;
-    if let Some(receipt) = timeline_render::existing_receipt(store, job.project_id, job.id).await? {
+    if job.kind == Kind::ProjectCompile {
+        return publish_compile(store, job, guard).await;
+    }
+    if let Some(receipt) = project_render::existing_receipt(store, job.project_id, job.id).await? {
         drop(guard);
         return finish_job(
             store,
@@ -331,14 +423,21 @@ async fn publish_render(state: &AppState, job: &Job) -> anyhow::Result<()> {
         project_id: job.project_id,
         expected_revision: job.request.expected_revision,
     };
-    let prepared =
-        match timeline_render::publication(store, target, job.id, job.native_revision()?).await {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                drop(guard);
-                return fail_job(store, job, error).await;
-            }
-        };
+    let prepared = match project_render::publication(
+        store,
+        target,
+        job.id,
+        job.render_inputs()?,
+        Actor::Human,
+    )
+    .await
+    {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            drop(guard);
+            return fail_job(store, job, error).await;
+        }
+    };
     if !job.publishing && !begin_publication(store, job.id, job.deadline()).await? {
         drop(guard);
         return finish_job(store, job, "timed_out", None, Some(job.kind.timeout())).await;
@@ -349,7 +448,7 @@ async fn publish_render(state: &AppState, job: &Job) -> anyhow::Result<()> {
             &prepared.manifest,
             &prepared.operation,
             job.id,
-            prepared.digests,
+            prepared.outputs,
         )
         .await
     {
@@ -360,15 +459,56 @@ async fn publish_render(state: &AppState, job: &Job) -> anyhow::Result<()> {
         return fail_job(store, job, error).await;
     }
     drop(guard);
-    let receipt = serde_json::to_string(&timeline_render::receipt(&prepared.operation))?;
+    let receipt = serde_json::to_string(&project_render::receipt(&prepared.operation))?;
     finish_job(store, job, "succeeded", Some(receipt), None).await
+}
+
+async fn publish_compile(
+    store: &Store,
+    job: &Job,
+    guard: crate::store::FileLock,
+) -> anyhow::Result<()> {
+    let receipt = if let Some(receipt) =
+        project_compile::existing_receipt(store, job.project_id).await?
+    {
+        receipt
+    } else {
+        let (project, operation) = match project_compile::publication(store, job.project_id).await {
+            Ok(result) => result,
+            Err(error) => {
+                drop(guard);
+                return fail_job(store, job, error).await;
+            }
+        };
+        if !job.publishing && !begin_publication(store, job.id, job.deadline()).await? {
+            drop(guard);
+            return finish_job(store, job, "timed_out", None, Some(job.kind.timeout())).await;
+        }
+        if let Err(error) = store.commit_compiled_project(&project, &operation).await {
+            if store.publication_pending().await? {
+                return Err(error);
+            }
+            drop(guard);
+            return fail_job(store, job, error).await;
+        }
+        project_compile::receipt(&operation)
+    };
+    drop(guard);
+    finish_job(
+        store,
+        job,
+        "succeeded",
+        Some(serde_json::to_string(&receipt)?),
+        None,
+    )
+    .await
 }
 
 async fn begin_publication(store: &Store, id: Uuid, deadline: i64) -> anyhow::Result<bool> {
     store.database.run(move |db| {
         let count = db.execute(
             "UPDATE project_jobs SET publishing = 1
-             WHERE id = ?1 AND kind = 'timeline_render' AND state = 'running' AND cancel_requested = 0 AND ?2 > ?3",
+             WHERE id = ?1 AND kind IN ('timeline_render', 'effect_sync', 'project_compile') AND state = 'running' AND cancel_requested = 0 AND ?2 > ?3",
             params![id.to_string(), deadline, now()],
         )?;
         Ok(count == 1)
@@ -377,13 +517,19 @@ async fn begin_publication(store: &Store, id: Uuid, deadline: i64) -> anyhow::Re
 
 async fn fail_job(store: &Store, job: &Job, error: anyhow::Error) -> anyhow::Result<()> {
     let state_error = error.downcast_ref::<StateError>();
-    if matches!(state_error, Some(StateError::Busy)) {
+    if matches!(
+        state_error,
+        Some(StateError::Busy | StateError::EngineBusy(_))
+    ) {
         return Err(error);
     }
-    let default = if job.kind == Kind::Qa {
-        "qa_failed"
-    } else {
-        "render_failed"
+    if let Some(engine @ StateError::EngineTimeout(_)) = state_error {
+        return finish_job(store, job, "timed_out", None, Some(engine.code())).await;
+    }
+    let default = match job.kind {
+        Kind::Qa => "qa_failed",
+        Kind::ProjectCompile => "compile_failed",
+        _ => "render_failed",
     };
     let code = state_error.map(StateError::code).unwrap_or(default);
     finish_job(store, job, "failed", None, Some(code)).await
@@ -397,8 +543,12 @@ async fn finish_job(
     error: Option<&'static str>,
 ) -> anyhow::Result<()> {
     finish(store, job.id, state, report, error).await?;
-    if job.kind == Kind::TimelineRender {
-        let _ = tokio::fs::remove_dir_all(store.render_job_dir(job.project_id, job.id)).await;
+    match job.kind {
+        Kind::Qa => (),
+        Kind::ProjectCompile => project_compile::clean_checkpoints(store, job.project_id).await,
+        Kind::TimelineRender | Kind::EffectSync => {
+            let _ = tokio::fs::remove_dir_all(store.render_job_dir(job.project_id, job.id)).await;
+        }
     }
     Ok(())
 }
@@ -552,7 +702,9 @@ mod tests {
             expected_revision: project.revision,
             timeout_seconds: 30,
         };
-        let cancelled = enqueue_render(&store, project.id, request()).await.unwrap();
+        let cancelled = enqueue_render(&store, project.id, Kind::TimelineRender, request())
+            .await
+            .unwrap();
         let _worker = store.lock_job_worker().await.unwrap();
         let claimed = claim(&store).await.unwrap().unwrap();
         assert_eq!(claimed.id, cancelled.id);
@@ -578,7 +730,9 @@ mod tests {
             "cancelled"
         );
 
-        let ready = enqueue_render(&store, project.id, request()).await.unwrap();
+        let ready = enqueue_render(&store, project.id, Kind::TimelineRender, request())
+            .await
+            .unwrap();
         assert_eq!(claim(&store).await.unwrap().unwrap().id, ready.id);
         assert!(
             !begin_publication(&store, ready.id, now() - 1)

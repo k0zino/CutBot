@@ -163,10 +163,18 @@ pub enum StateError {
     InvalidQaRequest,
     #[error("invalid render request: check the revision and timeout (1 to 7200 seconds)")]
     InvalidRenderRequest,
+    #[error("submit CuteCube sample projects through /api/project/demo")]
+    InvalidCompileRequest,
     #[error("invalid moment search: {0}")]
     InvalidMomentSearch(&'static str),
     #[error("CutBot data directory is busy; another operation holds the project lock")]
     Busy,
+    #[error("{0} already has a render in this workspace")]
+    EngineBusy(&'static str),
+    #[error("{0} render exceeded its time budget")]
+    EngineTimeout(&'static str),
+    #[error("{0} must contain a render time budget between 1 and 7200 seconds")]
+    InvalidEngineBudget(&'static str),
     #[error("audio is used by project {project_id} ({name})")]
     AudioInUse { project_id: Uuid, name: String },
 }
@@ -184,8 +192,12 @@ impl StateError {
             Self::RenderJobNotFound(_) => "render_job_not_found",
             Self::InvalidQaRequest => "invalid_qa_request",
             Self::InvalidRenderRequest => "invalid_render_request",
+            Self::InvalidCompileRequest => "invalid_compile_request",
             Self::InvalidMomentSearch(_) => "invalid_moment_search",
             Self::Busy => "data_busy",
+            Self::EngineBusy(_) => "engine_busy",
+            Self::EngineTimeout(_) => "engine_timeout",
+            Self::InvalidEngineBudget(_) => "invalid_engine_budget",
             Self::AudioInUse { .. } => "audio_in_use",
         }
     }

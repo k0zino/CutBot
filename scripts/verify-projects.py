@@ -258,7 +258,17 @@ def verify_media_proxy(base, env, project):
     assert request(base, prefix + '/revision') == {'revision': project['revision']}
 
 
-def verify_durable_render(base, env, project):
+def wait_for_job(base, route, job_id):
+    deadline = time.monotonic() + 75
+    while time.monotonic() < deadline:
+        job = request(base, route + '/' + job_id)
+        if job['state'] not in ('queued', 'running'):
+            return job
+        time.sleep(0.15)
+    raise AssertionError(f'Job did not finish at {route}')
+
+
+def verify_durable_render(base, project):
     project_id = project['id']
     scope = f'/api/projects/{project_id}'
     route = scope + '/render-jobs'
@@ -272,14 +282,7 @@ def verify_durable_render(base, env, project):
     accepted = request(base, route, method='POST', body=body, expect=202)
     assert accepted['kind'] == 'timeline_render'
     request(base, scope + '/qa/' + accepted['id'], expect=404)
-    deadline = time.monotonic() + 45
-    while time.monotonic() < deadline:
-        job = request(base, route + '/' + accepted['id'])
-        if job['state'] not in ('queued', 'running'):
-            break
-        time.sleep(0.15)
-    else:
-        raise AssertionError('Timeline render did not finish')
+    job = wait_for_job(base, route, accepted['id'])
     assert job['state'] == 'succeeded', job
     receipt = job['report']
     revision = project['revision'] + 1
@@ -303,6 +306,43 @@ def verify_durable_render(base, env, project):
     ]))['streams']
     assert any(s['codec_type'] == 'video' and s['nb_frames'] == '180' and s['avg_frame_rate'] == '30/1' for s in streams)
     assert any(s['codec_type'] == 'audio' and s['codec_name'] == 'aac' for s in streams)
+    return updated['project']
+
+
+def verify_durable_sync(base, project):
+    scope = f'/api/projects/{project["id"]}'
+    route = scope + '/effect-sync-jobs'
+    directory = Path(project['native']['filmcraft']['path']).parent
+    project_source = directory / 'title.ecproj'
+    published = {name: (directory / name).read_bytes() for name in
+                 ['title-alpha.mov', 'title-preview.png', 'highlight-alpha.mov', 'preview.png', 'final.mp4']}
+    filmcraft_before = (directory / 'timeline.fcproj').read_bytes()
+    sequence = native_sequence(project)
+    subprocess.run([
+        os.environ.get('EFFECTCRAFT_CLI', 'effectcraft-cli'), '--project', str(project_source), '--save',
+        'run', 'layer.setText', json.dumps({'layer': 'Title', 'text': 'Saved for sync'}),
+        'comp.open', json.dumps({'comp': 'CutBot Highlight'}),
+        'layer.setText', json.dumps({'layer': 'Highlight', 'text': 'Saved highlight'}),
+        'comp.open', json.dumps({'comp': 'CutBot Title'}), '--json',
+    ], check=True, stdout=subprocess.DEVNULL, timeout=35)
+    saved_effects = project_source.read_bytes()
+    accepted = request(base, route, method='POST', body={'expected_revision': project['revision']}, expect=202)
+    assert accepted['kind'] == 'effect_sync' and accepted['effectcraft_revision'] == hashlib.sha256(saved_effects).hexdigest()
+    request(base, scope + '/render-jobs/' + accepted['id'], expect=404)
+    job = wait_for_job(base, route, accepted['id'])
+    assert job['state'] == 'succeeded', job
+    receipt = job['report']
+    assert receipt['revision'] == project['revision'] + 1
+    assert receipt['effectcraft_revision'] == accepted['effectcraft_revision']
+    updated = request(base, '/api/bootstrap?' + urlencode({'project_id': project['id']}))
+    assert updated['project']['revision'] == receipt['revision']
+    operation = updated['operations'][-1]
+    assert operation['kind'] == 'effectcraft.sync' and operation['id'] == receipt['operation_id']
+    assert operation['payload']['job_id'] == accepted['id']
+    assert project_source.read_bytes() == saved_effects
+    assert (directory / 'timeline.fcproj').read_bytes() == filmcraft_before and native_sequence(project) == sequence
+    assert all((Path(receipt['history']) / name).read_bytes() == media for name, media in published.items())
+    assert all((directory / name).read_bytes() != media for name, media in published.items())
 
 
 def verify(base, env):
@@ -345,7 +385,20 @@ def verify(base, env):
     ]))['streams']
     assert next(stream for stream in streams if stream['codec_type'] == 'video')['nb_frames'] == '180'
 
-    b = request(base, '/api/project/demo', method='POST', body={**fields, 'name': 'Project B'})
+    compile_route = '/api/project/demo-jobs'
+    assert request(base, compile_route) is None
+    accepted_compile = request(base, compile_route, method='POST', body={
+        **fields, 'name': 'Project B',
+        'motion': {'scene': 'custom', 'choice': {'engine': 'effect_craft', 'text': 'Highlight B'}},
+    }, expect=202)
+    assert accepted_compile['kind'] == 'project_compile'
+    compiled = wait_for_job(base, compile_route, accepted_compile['id'])
+    assert compiled['state'] == 'succeeded' and compiled['report']['revision'] == 2, compiled
+    workspace = request(base, '/api/bootstrap')
+    b = workspace['project']
+    assert b['id'] == accepted_compile['project_id'] and b['status'] == 'ready'
+    assert [operation['id'] for operation in workspace['operations']] == [compiled['report']['operation_id']]
+    assert request(base, compile_route)['id'] == accepted_compile['id']
     assert request(base, '/api/bootstrap')['project']['id'] == b['id']
     with closing(sqlite3.connect(Path(env['CUTBOT_DATA_DIR']) / 'cutbot.sqlite3')) as catalog:
         assert catalog.execute('SELECT project_id FROM project_selection').fetchone() == (b['id'],)
@@ -397,7 +450,7 @@ def verify(base, env):
     before = hashes()
     bad_sync = subprocess.run([*args, str(updated['revision'])], env=broken_env, capture_output=True, text=True, timeout=90)
     assert bad_sync.returncode != 0 and 'missing-ffprobe' in bad_sync.stderr
-    assert hashes() == before and not any(a_dir.glob('.render-*'))
+    assert hashes() == before and not any((a_dir / '.render-jobs').iterdir())
     selected = request(base, '/api/bootstrap?' + urlencode({'project_id': a['id']}))
     assert selected['project']['revision'] == updated['revision']
     bad_demo = subprocess.run([str(BINARY), 'demo', '--name', 'Failed candidate'], env=broken_env, capture_output=True, text=True, timeout=90)
@@ -423,7 +476,7 @@ def verify(base, env):
     failed = mcp_call(broken_env, 'set_effectcraft_title', {**change, 'project_id': a['id']})
     assert failed['isError'] and 'missing-ffprobe' in failed['content'][0]['text']
     assert hashes() == original and request(base, a_path + '/revision') == {'revision': revision}
-    assert not any(a_dir.glob('.cutbot-title-*')) and not any(a_dir.glob('.render-*'))
+    assert not any(a_dir.glob('.cutbot-title-*')) and not any(a_dir.glob('.render-????????-????-????-????-????????????'))
 
     human = request(base, title_route, method='POST', body=change)
     assert human['revision'] == revision + 1
@@ -445,7 +498,7 @@ def verify(base, env):
     verify_edit_batch(base, env, a, b, operation['revision'])
     verify_quality(base, env, b)
     verify_media_proxy(base, env, b)
-    verify_durable_render(base, env, b)
+    verify_durable_sync(base, verify_durable_render(base, b))
 
 
 def main():
@@ -482,7 +535,8 @@ def main():
                       'sqlite_project_catalog_and_export': True, 'headless_mcp_matches_native_readback': True,
                       'external_native_revision_detected': True, 'queued_native_and_media_qa': True,
                       'content_addressed_media_proxy': True, 'bounded_moment_search': True,
-                      'durable_timeline_render': True}, indent=2))
+                      'durable_timeline_render': True, 'durable_effect_sync': True,
+                      'durable_initial_render': True}, indent=2))
 
 
 if __name__ == '__main__':

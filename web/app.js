@@ -10,6 +10,7 @@ const state = { data: null, providers: null, preset: 'minecraft-fast', cube: nul
 const desk = { engine: 'filmcraft', key: null, request: 0, pending: new Set(), view: null, timeline: null, marker: null };
 const activity = { actor: 'all', following: true, polling: false };
 const motion = { plan: null, choice: null };
+const compile = { job: null, timer: 0, view: 0, loading: false };
 const promptBank = { items: null, selected: null, dirty: false, loading: false };
 const promptPurposes = { general: '通用', planning: '剪辑方案', subtitles: '字幕校对' };
 const assetNames = { gold_ingot: '金锭', diamond: '钻石', iron_ingot: '铁锭' };
@@ -115,7 +116,7 @@ function updateControls() {
   $('#emptySetupRequirements').textContent = missing.length ? `生成样片需要先安装 ${missing.join('、')}。` : '';
   $('#composeDependencies').hidden = !missing.length;
   $('#composeRequirements').textContent = missing.length ? `生成样片需要 ${missing.join('、')}。安装后请重新打开 CutBot。` : '';
-  $('#generate').disabled = locked || !state.preset || !!missing.length || (!!$('#motionScene').value && !motion.choice);
+  $('#generate').disabled = locked || compile.loading || !!compile.job || !state.preset || !!missing.length || (!!$('#motionScene').value && !motion.choice);
   $('#planMotion').disabled = locked || !state.data || !$('#motionScene').value;
   $('#generateModel').disabled = locked || !readyProviders().length;
   $('#showMarker').hidden = !!live.session || desk.engine !== 'filmcraft';
@@ -528,7 +529,10 @@ function renderNative(project) {
       if (project.artifacts.some(file => file.role === 'effectcraft_highlight')) {
         controls.append(element('p', 'hint', '另含 CutBot Highlight 合成'));
       }
-      controls.append(button('同步动效', 'button compact text-button', () => syncEffect(project), 'refresh'));
+      const sync = button('同步动效', 'button compact text-button', () => openJobDialog('effect-sync-jobs'), 'refresh');
+      sync.setAttribute('aria-haspopup', 'dialog');
+      sync.setAttribute('aria-controls', 'qaDialog');
+      controls.append(sync);
       card.append(controls);
     }
     return card;
@@ -566,17 +570,6 @@ async function showWriteError(selector, error, project) {
     try { await loadWorkspace(project.id); } catch { /* Keep the revision error visible. */ }
   }
   notice(selector, Object.hasOwn(messages, error.code) ? messages[error.code] : error.message, true);
-}
-
-async function syncEffect(project) {
-  if (!await confirmAction('同步动效', `用「${project.name}」R${project.revision} 中保存的动效重新渲染。请先保存并关闭 FilmCraft 和 EffectCraft 中的此工程。`, '开始同步')) return;
-  await work(async () => {
-    notice('#studioStatus', '正在重渲动效并验收成片，请等待完成。');
-    try {
-      const updated = await post(projectUrl(project, 'sync/effectcraft'), { expected_revision: project.revision });
-      await reloadAfterWrite(project.id, '#studioStatus', `已同步至 R${updated.revision}，旧媒体已保留`);
-    } catch (error) { await showWriteError('#studioStatus', error, project); }
-  });
 }
 
 function timecode(seconds) {
@@ -1240,6 +1233,11 @@ const qaLabels = {
   alpha: '透明通道', loudness: '响度', subtitle_boundaries: '字幕边界', export_warnings: '导出警告',
 };
 const qaOutcomes = { pass: '通过', warning: '有警告', error: '有问题', skipped: '已跳过' };
+const jobLabels = {
+  qa: { heading: '技术验收', start: '开始验收', queued: '等待验收', running: '正在验收', failed: '验收任务失败' },
+  'render-jobs': { heading: '重渲成片', start: '开始重渲', queued: '等待重渲', running: '正在重渲并验收成片', failed: '重渲失败' },
+  'effect-sync-jobs': { heading: '同步动效', start: '开始同步', queued: '等待同步', running: '正在重渲动效并验收成片', failed: '同步失败' },
+};
 let qaProject = null, qaJob = null, qaTimer;
 
 function showQaJob(project, job) {
@@ -1248,15 +1246,15 @@ function showQaJob(project, job) {
   qaJob = job;
   const running = job && ['queued', 'running'].includes(job.state);
   const report = job?.report;
-  const render = project.route === 'render-jobs';
+  const render = project.route !== 'qa';
   qaStart.disabled = !!running;
   qaSubtitle.disabled = !!running;
   qaCancel.hidden = !running || job?.publishing === true;
   qaCancel.disabled = job?.cancel_requested === true;
   const statuses = {
-    queued: render ? '等待重渲' : '等待验收',
-    running: job?.publishing ? '正在发布成片' : render ? '正在重渲并验收成片' : '正在验收',
-    failed: render ? '重渲失败' : '验收任务失败', cancelled: '任务已取消', timed_out: '任务超时',
+    ...jobLabels[project.route],
+    running: job?.publishing ? '正在发布成片' : jobLabels[project.route].running,
+    cancelled: '任务已取消', timed_out: '任务超时',
   };
   const status = report ? (render ? `已发布 R${report.revision}` : report.passed ? '验收通过' : '验收发现问题') : statuses[job?.state];
   notice('#qaStatus', job ? `R${job.request.expected_revision} · ${job.cancel_requested && running ? '正在取消' : status || '正在读取'}${job.error ? ` · ${job.error}` : ''}` : '',
@@ -1300,11 +1298,12 @@ async function openJobDialog(route) {
   const active = state.data?.project;
   if (!active || state.busy || qaDialog.open) return;
   const project = { id: active.id, name: active.name, revision: active.revision, route };
-  const render = route === 'render-jobs';
+  const render = route !== 'qa';
   qaProject = project;
-  $('#qaHeading').textContent = render ? '重渲成片' : '技术验收';
-  qaStart.textContent = render ? '开始重渲' : '开始验收';
+  $('#qaHeading').textContent = jobLabels[route].heading;
+  qaStart.textContent = jobLabels[route].start;
   $('#qaSubtitleField').hidden = render;
+  $('#effectSyncHint').hidden = route !== 'effect-sync-jobs';
   qaSubtitle.replaceChildren(new Option('本次跳过字幕检查', ''));
   $('#qaProject').textContent = `${project.name} · R${project.revision}`;
   qaDialog.showModal();
@@ -1400,7 +1399,18 @@ $('#handoffForm').onsubmit = async event => {
 for (const opener of document.querySelectorAll('[data-compose]')) opener.onclick = () => {
   notice('#composeStatus');
   $('#composeDialog').showModal();
+  compile.loading = true;
+  updateControls();
+  void pollCompile(compile.view);
 };
+$('#composeDialog').addEventListener('close', () => {
+  compile.view += 1;
+  clearTimeout(compile.timer);
+  compile.loading = false;
+  compile.job = null;
+  $('#cancelCompile').hidden = true;
+  updateControls();
+});
 function showEngineOptions() {
   goTo('settings');
   $('#enginesHeading').focus();
@@ -1465,6 +1475,65 @@ $('#planMotion').onclick = () => work(async () => {
     notice('#composeStatus');
   } catch (error) { notice('#composeStatus', error.message, true); }
 }, $('#composeDialog'));
+
+const compileRoute = '/api/project/demo-jobs';
+function showCompileJob(job, watched) {
+  clearTimeout(compile.timer);
+  const active = job && ['queued', 'running'].includes(job.state);
+  compile.job = active ? job : null;
+  $('#cancelCompile').hidden = !active || job.publishing;
+  $('#cancelCompile').disabled = !!job?.cancel_requested;
+  updateControls();
+  if (active) {
+    const label = job.cancel_requested ? '正在取消' : job.publishing ? '正在发布工程' : job.state === 'queued' ? '等待生成' : '正在生成并验收样片';
+    notice('#composeStatus', label);
+    const view = compile.view;
+    compile.timer = setTimeout(() => pollCompile(view, job.id), 850);
+  } else if (watched && job?.state === 'succeeded') {
+    void work(() => openCompiledProject(job.report.project_id));
+  } else if (watched || job?.state === 'failed' || job?.state === 'timed_out') {
+    const labels = { cancelled: '任务已取消', timed_out: '生成超时', failed: '样片生成失败' };
+    notice('#composeStatus', labels[job?.state] || '', job?.state === 'failed' || job?.state === 'timed_out');
+  }
+}
+
+async function pollCompile(view, id) {
+  try {
+    const job = await api(id ? `${compileRoute}/${id}` : compileRoute);
+    if (view !== compile.view || !$('#composeDialog').open) return;
+    compile.loading = false;
+    showCompileJob(job, !!id);
+  } catch (error) {
+    if (view !== compile.view || !$('#composeDialog').open) return;
+    compile.loading = false;
+    updateControls();
+    notice('#composeStatus', error.message, true);
+    if (id) compile.timer = setTimeout(() => pollCompile(view, id), 1250);
+  }
+}
+
+$('#cancelCompile').onclick = async () => {
+  const { job, view } = compile;
+  if (!job) return;
+  $('#cancelCompile').disabled = true;
+  try {
+    const updated = await post(`${compileRoute}/${job.id}/cancel`);
+    if (view === compile.view && $('#composeDialog').open) showCompileJob(updated, true);
+  } catch (error) {
+    if (view !== compile.view || !$('#composeDialog').open) return;
+    $('#cancelCompile').disabled = false;
+    notice('#composeStatus', error.message, true);
+  }
+};
+
+async function openCompiledProject(id) {
+  $('#composeDialog').close();
+  $('#motionScene').value = '';
+  resetMotionPlan();
+  goTo('studio');
+  await reloadAfterWrite(id, '#studioStatus', '样片已生成并通过验收');
+}
+
 $('#composeForm').onsubmit = event => {
   event.preventDefault();
   const scene = $('#motionScene').value;
@@ -1480,16 +1549,17 @@ $('#composeForm').onsubmit = event => {
   void work(async () => {
     notice('#composeStatus', '正在编译原生工程并验收成片…');
     try {
-      const project = await post('/api/project/demo', {
+      const request = {
         name: $('#projectName').value.trim(), title: $('#projectTitle').value, brief: $('#projectBrief').value,
         preset_id: state.preset, music_id: $('#musicSelect').value || null, sfx_id: $('#sfxSelect').value || null,
         motion: scene ? { scene, choice } : null,
-      });
-      $('#composeDialog').close();
-      $('#motionScene').value = '';
-      resetMotionPlan();
-      goTo('studio');
-      await reloadAfterWrite(project.id, '#studioStatus', '工程与成片已生成并通过验收');
+      };
+      if (choice?.engine === 'cute_cube') {
+        const project = await post('/api/project/demo', request);
+        await openCompiledProject(project.id);
+      } else {
+        showCompileJob(await post(compileRoute, request), true);
+      }
     } catch (error) {
       if (error.code === 'motion_plan_changed') resetMotionPlan();
       await showWriteError('#composeStatus', error);

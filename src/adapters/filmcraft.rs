@@ -8,6 +8,7 @@ use crate::{
     adapters::{media::{self, ExportSpec}, native_mcp::{self, Transport}, process::{run, run_json, run_json_lines}},
     config::Config,
     domain::{Actor, Artifact, AudioItem, MarkerRequest, StateError, StylePreset},
+    engine_budget::{self, Engine},
     motion::HIGHLIGHT_START,
     time::TICKS_PER_SECOND,
 };
@@ -214,23 +215,79 @@ pub async fn refresh_outputs(config: &Config, project: &Path, preview: &Path, ex
     Ok((duration, audit))
 }
 
+/// Preview a sync through a sibling document so other footage keeps its relative links.
+pub async fn render_with_new_footage(
+    config: &Config,
+    project: &Path,
+    replacements: &[(&Path, &Path)],
+    preview: &Path,
+    export: &Path,
+) -> anyhow::Result<(i64, ExportAudit)> {
+    let directory = project.parent().context("FilmCraft project has no parent directory")?;
+    let document: Value = serde_json::from_slice(&tokio::fs::read(project).await?)?;
+    let items = document["project"]["items"].as_object().context("FilmCraft project has no items")?;
+    let mut links = BTreeMap::new();
+    for (original, staged) in replacements {
+        let original_absolute = tokio::fs::canonicalize(original).await.ok();
+        let staged_absolute = tokio::fs::canonicalize(staged).await?;
+        for (id, item) in items {
+            let Some(path) = item["kind"]["Media"]["media"]["File"]["path"].as_str() else { continue };
+            let path = directory.join(path);
+            if path == *original || (original_absolute.is_some() && tokio::fs::canonicalize(&path).await.ok() == original_absolute) {
+                links.insert(id.parse::<u64>()?, staged_absolute.clone());
+            }
+        }
+    }
+    if links.is_empty() {
+        return refresh_outputs(config, project, preview, export).await;
+    }
+    let before = inspect(config, project).await?;
+    let staged = tempfile::Builder::new().prefix(".cutbot-sync-").suffix(".fcproj").tempfile_in(directory)?.into_temp_path();
+    let commands = tempfile::Builder::new().suffix(".jsonl").tempfile()?.into_temp_path();
+    let mut script = Vec::new();
+    for (id, path) in &links {
+        serde_json::to_writer(&mut script, &json!({"id":"media.replaceFootage","params":{"item":id,"path":path}}))?;
+        script.push(b'\n');
+    }
+    tokio::fs::write(&commands, script).await?;
+    let results = run_json_lines(config.filmcraft_cli()?, &strings(&[
+        "--project", &project.to_string_lossy(), "--save-as", &staged.to_string_lossy(), "run", &commands.to_string_lossy(),
+    ])).await?;
+    anyhow::ensure!(results.len() == links.len() && results.iter().all(|result| result["ok"] == true),
+        "FilmCraft did not replace all requested footage in the render copy");
+    let saved: Value = serde_json::from_slice(&tokio::fs::read(&staged).await?)?;
+    for (id, expected) in &links {
+        let path = saved["project"]["items"][id.to_string()]["kind"]["Media"]["media"]["File"]["path"]
+            .as_str().context("FilmCraft did not save the staged footage link")?;
+        anyhow::ensure!(tokio::fs::canonicalize(directory.join(path)).await? == *expected,
+            "FilmCraft saved a different footage link");
+    }
+    let after = inspect(config, &staged).await?;
+    anyhow::ensure!(after == before, "FilmCraft changed the sequence while replacing footage in the render copy");
+    let (spec, duration) = sequence_spec(&after)?;
+    let audit = render_outputs(config, &staged, preview, export, spec, duration).await?;
+    Ok((duration, audit))
+}
+
 async fn render_outputs(config: &Config, project: &Path, preview: &Path, export: &Path, spec: ExportSpec, duration: i64) -> anyhow::Result<ExportAudit> {
-    let cli = config.filmcraft_cli()?;
-    let preview_time = if duration > 3 * TICKS_PER_SECOND / 2 { "1.5" } else { "0" };
-    run(cli, &strings(&[
-        "--project", &project.to_string_lossy(), "render", "--seconds", preview_time, "--scale", "1",
-        "--out", &preview.to_string_lossy(),
-    ])).await?;
-    anyhow::ensure!(tokio::fs::metadata(preview).await?.len() > 0, "FilmCraft produced an empty preview");
-    let receipt = run_json(cli, &strings(&[
-        "--project", &project.to_string_lossy(), "export", &export.to_string_lossy(),
-        "--format", "h264", "--range", "entire", "--scale", "1", "--quality", "75",
-    ])).await?;
-    media::verify_export(config, export, spec).await?;
-    Ok(ExportAudit {
-        warning_count: receipt["warnings"].as_array().map(Vec::len),
-        offline_media_count: receipt["offlineMedia"].as_array().map(Vec::len),
-    })
+    engine_budget::render(&config.data_dir, Engine::FilmCraft, async {
+        let cli = config.filmcraft_cli()?;
+        let preview_time = if duration > 3 * TICKS_PER_SECOND / 2 { "1.5" } else { "0" };
+        run(cli, &strings(&[
+            "--project", &project.to_string_lossy(), "render", "--seconds", preview_time, "--scale", "1",
+            "--out", &preview.to_string_lossy(),
+        ])).await?;
+        anyhow::ensure!(tokio::fs::metadata(preview).await?.len() > 0, "FilmCraft produced an empty preview");
+        let receipt = run_json(cli, &strings(&[
+            "--project", &project.to_string_lossy(), "export", &export.to_string_lossy(),
+            "--format", "h264", "--range", "entire", "--scale", "1", "--quality", "75",
+        ])).await?;
+        media::verify_export(config, export, spec).await?;
+        Ok(ExportAudit {
+            warning_count: receipt["warnings"].as_array().map(Vec::len),
+            offline_media_count: receipt["offlineMedia"].as_array().map(Vec::len),
+        })
+    }).await
 }
 
 pub async fn add_marker(config: &Config, project: &Path, marker: &MarkerRequest, actor: Actor) -> anyhow::Result<Value> {

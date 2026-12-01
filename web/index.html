@@ -348,6 +348,7 @@
     <header class="dialog-header"><div><h2 id="qaHeading">技术验收</h2><p id="qaProject"></p></div><button type="button" data-close="qaDialog" class="tool" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
     <div class="dialog-body stack">
       <label id="qaSubtitleField">字幕审阅<select id="qaSubtitle"><option value="">本次跳过字幕检查</option></select></label>
+      <p id="effectSyncHint" class="hint" hidden>请先在 EffectCraft 保存要同步的动效。成片使用已保存的 FilmCraft 时间线。</p>
       <p id="qaStatus" class="notice" role="status" hidden></p>
       <div id="qaChecks" class="stack"></div>
     </div>
@@ -412,7 +413,7 @@
         <details class="advanced"><summary>工程备注</summary><label class="advanced-fields">备注 <span class="hint">只保存，不参与生成</span><textarea id="projectBrief" rows="2"></textarea></label></details>
         <p id="composeStatus" class="notice" role="status" aria-live="polite" hidden></p>
       </div>
-      <footer class="dialog-footer"><button type="button" class="button text-button" data-close="composeDialog">取消</button><button type="submit" id="generate" class="button primary">生成样片</button></footer>
+      <footer class="dialog-footer"><button type="button" class="button text-button" data-close="composeDialog">关闭</button><button type="button" class="button secondary" id="cancelCompile" hidden>取消任务</button><button type="submit" id="generate" class="button primary">生成样片</button></footer>
     </form>
   </dialog>
 

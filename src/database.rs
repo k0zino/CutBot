@@ -8,7 +8,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 5;
 
 #[derive(Clone)]
 pub struct Database {
@@ -115,6 +115,35 @@ impl Database {
                      ALTER TABLE project_jobs ADD COLUMN publishing INTEGER NOT NULL DEFAULT 0;
                      CREATE INDEX project_jobs_by_kind ON project_jobs (project_id, kind, created_at_ms);",
                 )?;
+            }
+            if version < 5 {
+                let effectcraft_revision = if version == 4 { "effectcraft_revision" } else { "NULL" };
+                transaction.execute_batch(&format!(
+                    "ALTER TABLE project_jobs RENAME TO previous_project_jobs;
+                     CREATE TABLE project_jobs (
+                         id TEXT PRIMARY KEY NOT NULL,
+                         project_id TEXT NOT NULL REFERENCES projects(id),
+                         request TEXT NOT NULL,
+                         state TEXT NOT NULL CHECK (state IN ('queued','running','succeeded','failed','cancelled','timed_out')),
+                         created_at_ms INTEGER NOT NULL,
+                         started_at_ms INTEGER,
+                         finished_at_ms INTEGER,
+                         cancel_requested INTEGER NOT NULL DEFAULT 0,
+                         report TEXT,
+                         error TEXT,
+                         kind TEXT NOT NULL,
+                         native_revision TEXT,
+                         publishing INTEGER NOT NULL DEFAULT 0,
+                         effectcraft_revision TEXT
+                     );
+                     INSERT INTO project_jobs
+                     SELECT id, project_id, request, state, created_at_ms, started_at_ms, finished_at_ms,
+                            cancel_requested, report, error, kind, native_revision, publishing, {effectcraft_revision}
+                     FROM previous_project_jobs ORDER BY rowid;
+                     DROP TABLE previous_project_jobs;
+                     CREATE INDEX project_jobs_pending ON project_jobs (state, created_at_ms);
+                     CREATE INDEX project_jobs_by_kind ON project_jobs (project_id, kind, created_at_ms);",
+                ))?;
             }
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             transaction.commit()?;

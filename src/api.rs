@@ -43,6 +43,7 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/api/model/generate", post(generate_model))
         .route("/api/bootstrap", get(bootstrap))
         .route("/api/project/demo", post(generate_demo))
+        .merge(compile_routes())
         .route("/api/motion/plan", get(motion_plan))
         .route("/api/projects/{project_id}/revision", get(project_revision))
         .route("/api/projects/{project_id}/package", get(project_package))
@@ -53,9 +54,8 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/api/projects/{project_id}/qa", get(latest_qa).post(queue_qa).layer(DefaultBodyLimit::max(4096)))
         .route("/api/projects/{project_id}/qa/{job_id}", get(get_qa))
         .route("/api/projects/{project_id}/qa/{job_id}/cancel", post(cancel_qa))
-        .route("/api/projects/{project_id}/render-jobs", get(latest_render).post(queue_render).layer(DefaultBodyLimit::max(4096)))
-        .route("/api/projects/{project_id}/render-jobs/{job_id}", get(get_render))
-        .route("/api/projects/{project_id}/render-jobs/{job_id}/cancel", post(cancel_render))
+        .merge(render_routes("/api/projects/{project_id}/render-jobs", jobs::Kind::TimelineRender))
+        .merge(render_routes("/api/projects/{project_id}/effect-sync-jobs", jobs::Kind::EffectSync))
         .route("/api/projects/{project_id}/inspect/{engine}", get(inspect_workspace))
         .route("/api/projects/{project_id}/effectcraft/title", post(edit_title))
         .route("/api/projects/{project_id}/sync/effectcraft", post(sync_effectcraft))
@@ -249,30 +249,68 @@ async fn cancel_qa(
     Ok(Json(jobs::cancel(&state.store, project_id, job_id, jobs::Kind::Qa).await?))
 }
 
+fn render_routes(path: &str, kind: jobs::Kind) -> Router<Arc<AppState>> {
+    Router::new()
+        .route(path, get(latest_render).post(queue_render).layer(DefaultBodyLimit::max(4096)))
+        .route(&format!("{path}/{{job_id}}"), get(get_render))
+        .route(&format!("{path}/{{job_id}}/cancel"), post(cancel_render))
+        .layer(Extension(kind))
+}
+
+fn compile_routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/project/demo-jobs", get(latest_compile).post(queue_compile).layer(DefaultBodyLimit::max(32 * 1024)))
+        .route("/api/project/demo-jobs/{id}", get(get_compile))
+        .route("/api/project/demo-jobs/{id}/cancel", post(cancel_compile))
+}
+
+async fn latest_compile(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(jobs::latest_compile(&state.store).await?)))
+}
+
+async fn queue_compile(
+    State(state): State<Arc<AppState>>, Json(request): Json<DemoRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok((StatusCode::ACCEPTED, Json(jobs::enqueue_compile(&state, request).await?)))
+}
+
+async fn get_compile(
+    State(state): State<Arc<AppState>>, Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(jobs::get(&state.store, id, id, jobs::Kind::ProjectCompile).await?)))
+}
+
+async fn cancel_compile(
+    State(state): State<Arc<AppState>>, Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(Json(jobs::cancel(&state.store, id, id, jobs::Kind::ProjectCompile).await?))
+}
+
 async fn latest_render(
-    State(state): State<Arc<AppState>>, Path(project_id): Path<Uuid>,
+    State(state): State<Arc<AppState>>, Path(project_id): Path<Uuid>, Extension(kind): Extension<jobs::Kind>,
 ) -> Result<impl IntoResponse, AppError> {
     state.store.project(project_id).await?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(jobs::latest(&state.store, project_id, jobs::Kind::TimelineRender).await?)))
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(jobs::latest(&state.store, project_id, kind).await?)))
 }
 
 async fn queue_render(
-    State(state): State<Arc<AppState>>, Path(project_id): Path<Uuid>, Json(request): Json<jobs::RenderRequest>,
+    State(state): State<Arc<AppState>>, Path(project_id): Path<Uuid>, Extension(kind): Extension<jobs::Kind>,
+    Json(request): Json<jobs::RenderRequest>,
 ) -> Result<impl IntoResponse, AppError> {
-    let job = jobs::enqueue_render(&state.store, project_id, request).await?;
+    let job = jobs::enqueue_render(&state.store, project_id, kind, request).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
 async fn get_render(
-    State(state): State<Arc<AppState>>, Path((project_id, job_id)): Path<(Uuid, Uuid)>,
+    State(state): State<Arc<AppState>>, Path((project_id, job_id)): Path<(Uuid, Uuid)>, Extension(kind): Extension<jobs::Kind>,
 ) -> Result<impl IntoResponse, AppError> {
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(jobs::get(&state.store, project_id, job_id, jobs::Kind::TimelineRender).await?)))
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(jobs::get(&state.store, project_id, job_id, kind).await?)))
 }
 
 async fn cancel_render(
-    State(state): State<Arc<AppState>>, Path((project_id, job_id)): Path<(Uuid, Uuid)>,
+    State(state): State<Arc<AppState>>, Path((project_id, job_id)): Path<(Uuid, Uuid)>, Extension(kind): Extension<jobs::Kind>,
 ) -> Result<impl IntoResponse, AppError> {
-    Ok(Json(jobs::cancel(&state.store, project_id, job_id, jobs::Kind::TimelineRender).await?))
+    Ok(Json(jobs::cancel(&state.store, project_id, job_id, kind).await?))
 }
 
 async fn probe_project_media(
@@ -466,7 +504,7 @@ async fn artifact(
     Path((project_id, role)): Path<(Uuid, String)>,
     request: Request<Body>,
 ) -> Result<Response, AppError> {
-    let _guard = if matches!(role.as_str(), "filmcraft" | "preview_image" | "preview_video") {
+    let _guard = if matches!(role.as_str(), "filmcraft" | "preview_image" | "preview_video" | "title_alpha" | "title_preview" | "effectcraft_highlight") {
         Some(state.store.lock_reads().await?)
     } else {
         None
@@ -721,7 +759,8 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
             let status = match state {
                 StateError::ProjectNotFound(_) | StateError::QaJobNotFound(_) | StateError::RenderJobNotFound(_) => StatusCode::NOT_FOUND,
                 StateError::InvalidEditBatch(_) | StateError::InvalidQaRequest | StateError::InvalidRenderRequest |
-                StateError::InvalidMomentSearch(_) => StatusCode::BAD_REQUEST,
+                StateError::InvalidMomentSearch(_) | StateError::InvalidEngineBudget(_) | StateError::InvalidCompileRequest => StatusCode::BAD_REQUEST,
+                StateError::EngineTimeout(_) => StatusCode::GATEWAY_TIMEOUT,
                 _ => StatusCode::CONFLICT,
             };
             let current_revision = match state {

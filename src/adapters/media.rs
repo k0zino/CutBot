@@ -32,28 +32,28 @@ pub async fn ensure_demo_media(config: &Config, store: &Store) -> anyhow::Result
     // Most starts are read-only; only initialize missing shared demo assets under the lock.
     let _guard = store.lock_writes().await?;
     if !source.exists() {
-        run(&config.ffmpeg, &strings(&[
+        generate_demo_file(config, &[
             "-hide_banner", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=30:duration=6",
             "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=6",
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20",
             "-c:a", "aac", "-shortest",
-        ], &source)).await?;
+        ], &source).await?;
     }
     if !music_path.exists() {
-        run(&config.ffmpeg, &strings(&[
+        generate_demo_file(config, &[
             "-hide_banner", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", "aevalsrc=0.07*sin(2*PI*220*t)+0.035*sin(2*PI*330*t)+0.025*sin(2*PI*440*t):s=48000:d=6",
             "-af", "afade=t=in:d=0.5,afade=t=out:st=5.5:d=0.5", "-c:a", "pcm_s16le",
-        ], &music_path)).await?;
+        ], &music_path).await?;
     }
     if !sfx_path.exists() {
-        run(&config.ffmpeg, &strings(&[
+        generate_demo_file(config, &[
             "-hide_banner", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", "anoisesrc=color=pink:sample_rate=48000:duration=0.35",
             "-af", "highpass=f=700,lowpass=f=5000,volume=0.22,afade=t=out:st=0.08:d=0.27",
             "-c:a", "pcm_s16le",
-        ], &sfx_path)).await?;
+        ], &sfx_path).await?;
     }
 
     let now = Utc::now();
@@ -160,9 +160,15 @@ fn verify_video_spec(video: &Value, spec: ExportSpec) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn strings(args: &[&str], output: &Path) -> Vec<String> {
-    args.iter().map(|arg| (*arg).to_owned())
-        .chain([output.to_string_lossy().into_owned()]).collect()
+async fn generate_demo_file(config: &Config, args: &[&str], output: &Path) -> anyhow::Result<()> {
+    let directory = output.parent().ok_or_else(|| anyhow::anyhow!("demo media has no parent directory"))?;
+    let extension = output.extension().and_then(|value| value.to_str()).ok_or_else(|| anyhow::anyhow!("demo media has no extension"))?;
+    let staged = tempfile::Builder::new().suffix(&format!(".{extension}")).tempfile_in(directory)?.into_temp_path();
+    let arguments: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).chain([staged.to_string_lossy().into_owned()]).collect();
+    run(&config.ffmpeg, &arguments).await?;
+    anyhow::ensure!(tokio::fs::metadata(&staged).await?.len() > 0, "FFmpeg produced empty demo media");
+    tokio::fs::rename(&staged, output).await?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -94,9 +94,13 @@ cargo run -- serve --port 8787
 
 打开工程后，在「原生工程」点「技术验收」。可选择一份字幕审阅记录，再开始检查离线素材、成片规格、Alpha、响度、字幕边界和导出警告。队列保留任务状态、报告和取消请求。重启服务时，未完成的任务沿用原超时期限，已测过的相同成片可复用响度结果。
 
-在 FilmCraft 工程卡片中点「重渲成片」，从已保存的 `.fcproj` 重新生成预览和 MP4。任务会暂存并验收媒体，再核对工程 revision 和输入指纹后发布。发布前可取消。服务重启时可复用已验收的暂存媒体，发布后旧产物归档到 `history/revision-*`。
+在 FilmCraft 工程卡片中点「重渲成片」，从已保存的 `.fcproj` 重新生成预览和 MP4。保存 EffectCraft 修改后，在 EffectCraft 工程卡片点「同步动效」，同时更新片头、已登记的亮点和成片。任务先验收媒体，再核对工程版本和输入指纹。发布前可取消，服务重启后可复用已验收的媒体。旧产物归档到 `history/revision-*`。
 
-HTTP 用 `POST /api/projects/{project_id}/render-jobs` 提交 `expected_revision`，可选 `timeout_seconds`，默认 900 秒。用同一路径的 GET 读取最近一次重渲，或在路径中加任务 ID 查询任务。向任务的 `/cancel` 提交 POST 可请求取消。成功回执包含已发布的 revision 和操作 ID。
+HTTP 用 `POST /api/projects/{project_id}/render-jobs` 提交重渲，用 `POST /api/projects/{project_id}/effect-sync-jobs` 提交动效同步。请求包含 `expected_revision`，可选 `timeout_seconds`，默认 900 秒。对同一路径执行 GET 可查看最近任务，追加任务 ID 可查看指定任务，向任务的 `/cancel` 提交 POST 可取消。成功回执包含工程版本和操作 ID。
+
+工作台的本地样片生成用 `POST /api/project/demo-jobs` 接受同样的样片字段。关闭对话框后任务继续运行，重新打开可查看进度。EffectCraft 动效与完整成片各自保留验收记录，重启后从已有产物接着执行。CuteCube 样片由 `POST /api/project/demo` 提交。
+
+同一个工作区内，FilmCraft、EffectCraft 和 CuteCube 各自允许一个 CutBot 渲染请求占用资源。分别用 `CUTBOT_FILMCRAFT_RENDER_SECONDS`、`CUTBOT_EFFECTCRAFT_RENDER_SECONDS` 和 `CUTBOT_CUTECUBE_RENDER_SECONDS` 设置渲染时限。默认分别为 900、900 和 600 秒，可设置 1–7200 秒。
 
 「导出清单」下载当前工程、素材引用和操作日志的 JSON 包。原生工程和媒体可从相应的下载入口分开保存。CLI 可执行同样的操作：
 
@@ -273,5 +277,5 @@ python3 scripts/verify-subtitles.py
 - 当前 Provider 使用非流式生成；Bedrock 初版仅开放文本 Converse，Vertex 的短期 OAuth token 由部署环境提供；
 - 风格预设目前驱动画布、时长、标题、动效与音频增益，还不是完整剪辑决策语言；
 - 音频库尚未实现响度、BPM、波形、版权信息和向量检索；
-- SQLite 管理工程索引及技术验收、FilmCraft 重渲任务。工程清单和审计日志使用 JSON/JSONL。动效回同步、首次成片与长素材分析的队列恢复仍在路线图中。
+- SQLite 管理工程索引、技术验收、成片重渲、动效同步和本地样片生成任务。工程清单和审计日志使用 JSON/JSONL。
 - FilmCraft、EffectCraft 都处于快速发展阶段，应通过 CLI/MCP 隔离版本变化，不要直接手改其工程 JSON。

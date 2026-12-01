@@ -142,7 +142,7 @@ pub async fn render_confirmed(config: &Config, preset: &StylePreset, scene: Scen
     let client = CuteCubeClient::new(config.cutecube.clone().ok_or_else(|| anyhow::anyhow!("未配置 CuteCube"))?);
     let current = find(&client, scene, fps).await?;
     if current.as_ref().ok() != Some(candidate) { return Err(PlanChanged.into()); }
-    let rendered = client.render(candidate.id, preset.canvas.height, fps).await?;
+    let rendered = client.render(&config.data_dir, candidate.id, preset.canvas.height, fps).await?;
     anyhow::ensure!(rendered.duration_ticks()? == Some(candidate.duration_ticks), "CuteCube 返回的渲染时长与确认方案不符");
     Ok(rendered)
 }

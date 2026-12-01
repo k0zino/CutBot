@@ -1,8 +1,8 @@
-use std::{path::PathBuf, time::Duration};
+use std::{path::{Path, PathBuf}, time::Duration};
 
 use serde_json::{json, Value};
 
-use crate::{config::CuteCubeConfig, time::{RationalRate, TimeError}};
+use crate::{config::CuteCubeConfig, engine_budget::{self, Engine}, time::{RationalRate, TimeError}};
 
 #[derive(Clone)]
 pub struct CuteCubeClient {
@@ -45,7 +45,11 @@ impl CuteCubeClient {
         self.call("get_animation", json!({"id":id})).await
     }
 
-    pub async fn render(&self, template_id: u32, height: u32, fps: u32) -> anyhow::Result<RenderedAnimation> {
+    pub async fn render(&self, workspace: &Path, template_id: u32, height: u32, fps: u32) -> anyhow::Result<RenderedAnimation> {
+        engine_budget::render(workspace, Engine::CuteCube, self.render_until_ready(template_id, height, fps)).await
+    }
+
+    async fn render_until_ready(&self, template_id: u32, height: u32, fps: u32) -> anyhow::Result<RenderedAnimation> {
         let submitted = self.call("render_animation", json!({
             "id":template_id, "values":{}, "sound":false,
             "export":{"format":"prores","height":height,"fps":fps}
@@ -53,7 +57,7 @@ impl CuteCubeClient {
         let job_id = submitted["jobId"].as_str().ok_or_else(|| anyhow::anyhow!("CuteCube did not return a jobId"))?.to_owned();
         let frames = submitted["frames"].as_i64();
         let fps = submitted["settings"]["fps"].as_u64().and_then(|fps| u32::try_from(fps).ok());
-        for _ in 0..300 {
+        loop {
             let status = self.call("get_render_status", json!({"jobId":job_id})).await?;
             match status["state"].as_str().unwrap_or("unknown") {
                 "ready" => {
@@ -66,7 +70,6 @@ impl CuteCubeClient {
                 _ => tokio::time::sleep(Duration::from_secs(2)).await,
             }
         }
-        anyhow::bail!("CuteCube render timed out after ten minutes")
     }
 
     async fn call(&self, name: &str, arguments: Value) -> anyhow::Result<Value> {

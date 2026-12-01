@@ -93,7 +93,11 @@ impl Store {
     }
 
     pub async fn lock_job_worker(&self) -> anyhow::Result<FileLock> {
-        let file = self.open_named_lock(".cutbot-qa-worker.lock").await?;
+        self.lock_execution(".cutbot-qa-worker.lock").await
+    }
+
+    pub async fn lock_execution(&self, name: &str) -> anyhow::Result<FileLock> {
+        let file = self.open_named_lock(name).await?;
         Self::locked(file.try_lock(), file)
     }
 
@@ -312,19 +316,28 @@ impl Store {
 
     /// Publish the verified render and its audit entry under the data-directory write lock.
     pub async fn commit_render_outputs(
-        &self, manifest: &ProjectManifest, operation: &Operation, job_id: Uuid, digests: [String; 2],
+        &self, manifest: &ProjectManifest, operation: &Operation, job_id: Uuid, outputs: Vec<(&str, &str, String)>,
     ) -> anyhow::Result<()> {
-        self.prepare_render_publication(manifest, operation, job_id, digests).await?;
+        self.prepare_render_publication(manifest, operation, job_id, outputs).await?;
+        self.finish_project_publication().await
+    }
+
+    pub async fn commit_compiled_project(&self, manifest: &ProjectManifest, operation: &Operation) -> anyhow::Result<()> {
+        let staged = tempfile::tempdir_in(&self.root)?;
+        self.stage_project_commit(staged.path(), manifest, operation).await?;
+        fs::write(staged.path().join("render.json"), b"[]").await?;
+        fs::write(staged.path().join("select-project"), b"").await?;
+        fs::rename(staged.path(), self.publication_dir()).await?;
         self.finish_project_publication().await
     }
 
     async fn prepare_render_publication(
-        &self, manifest: &ProjectManifest, operation: &Operation, job_id: Uuid, digests: [String; 2],
+        &self, manifest: &ProjectManifest, operation: &Operation, job_id: Uuid, outputs: Vec<(&str, &str, String)>,
     ) -> anyhow::Result<()> {
         let history = self.project_dir(manifest.id).join("history").join(format!("revision-{}", manifest.revision));
         let render = self.render_job_dir(manifest.id, job_id);
-        let mut replacements = Vec::with_capacity(RENDER_OUTPUTS.len());
-        for ((role, filename), after) in RENDER_OUTPUTS.into_iter().zip(digests) {
+        let mut replacements = Vec::with_capacity(outputs.len());
+        for (role, filename, after) in outputs {
             let target = manifest.artifact(role).ok_or_else(|| anyhow::anyhow!("missing render target {role}"))?.path.clone();
             let name = target.file_name().ok_or_else(|| anyhow::anyhow!("render target has no filename"))?;
             let backup = history.join(name);
@@ -349,7 +362,7 @@ impl Store {
             let log = fs::read(pending.join("operations.jsonl")).await?;
             match fs::read(pending.join("render.json")).await {
                 Ok(bytes) => {
-                    let replacements: [RenderReplacement; 2] = serde_json::from_slice(&bytes)?;
+                    let replacements: Vec<RenderReplacement> = serde_json::from_slice(&bytes)?;
                     for replacement in replacements {
                         replacement.install().await?;
                     }
@@ -371,6 +384,9 @@ impl Store {
             atomic_write(&self.operations_file(manifest.id), &log).await?;
             // Publish the revision last. Readers only show audit entries through this revision.
             self.save_project(&manifest).await?;
+        }
+        if fs::try_exists(pending.join("select-project")).await? {
+            self.set_current(manifest.id).await?;
         }
         let cleanup = tempfile::tempdir_in(&self.root)?;
         fs::rename(pending, cleanup.path().join("committed")).await?;
@@ -559,7 +575,8 @@ mod tests {
             &mut project, Actor::Human, "timeline.render", "verified", serde_json::json!({"job_id":job_id}),
         ).unwrap();
         let media_digest = crate::native_state::digest(b"verified media");
-        store.prepare_render_publication(&project, &operation, job_id, [media_digest.clone(), media_digest]).await.unwrap();
+        let outputs = RENDER_OUTPUTS.into_iter().map(|(role, filename)| (role, filename, media_digest.clone())).collect();
+        store.prepare_render_publication(&project, &operation, job_id, outputs).await.unwrap();
         let journal = fs::read(store.publication_dir().join("render.json")).await.unwrap();
         let [preview, _]: [RenderReplacement; 2] = serde_json::from_slice(&journal).unwrap();
         preview.install().await.unwrap();

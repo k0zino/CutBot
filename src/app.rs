@@ -1,7 +1,7 @@
 use std::{path::{Path, PathBuf}, process::Stdio, sync::Arc};
 
 use anyhow::Context;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::process::Command;
 use uuid::Uuid;
@@ -13,7 +13,7 @@ use crate::{
     config::{Config, CuteCubeHealth, CuteCubeStatus, Health},
     adapters::filmcraft_live::LiveFilmCraft,
     domain::{Actor, Artifact, AudioItem, AudioKind, Bootstrap, DemoRequest, MarkerRequest, ProjectManifest, ProjectStatus, ProjectSummary, ProjectTarget, StateError, StylePreset},
-    motion::{self, Choice, HIGHLIGHT_END, HIGHLIGHT_START}, native_state::{self, NativeRevisions}, presets,
+    motion::{self, Choice, HIGHLIGHT_END, HIGHLIGHT_START}, native_state::{self, NativeRevisions}, presets, project_render,
     store::{atomic_write, Store},
     time::TICKS_PER_SECOND,
 };
@@ -26,7 +26,7 @@ pub struct AppState {
     pub live_filmcraft: LiveFilmCraft,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct CompileReceipt {
     pub project_id: Uuid,
     pub clips: usize,
@@ -36,13 +36,6 @@ pub struct CompileReceipt {
     pub cutecube_job: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight: Option<serde_json::Value>,
-}
-
-#[derive(Clone, Copy)]
-enum RenderChange<'a> {
-    Timeline,
-    SyncEffect,
-    Title { before: &'a str, after: &'a str },
 }
 
 impl AppState {
@@ -175,7 +168,7 @@ impl AppState {
         })
     }
 
-    fn preset(&self, id: &str) -> anyhow::Result<&StylePreset> {
+    pub(crate) fn preset(&self, id: &str) -> anyhow::Result<&StylePreset> {
         self.presets.iter().find(|preset| preset.id == id).ok_or_else(|| anyhow::anyhow!("unknown preset"))
     }
 
@@ -208,6 +201,7 @@ impl AppState {
             anyhow::ensure!([540, 720, 1080, 1440, 2160].contains(&preset.canvas.height), "CuteCube does not support output height {}", preset.canvas.height);
             let client = CuteCubeClient::new(config);
             let rendered = client.render(
+                &self.config.data_dir,
                 request.cutecube_template_id,
                 preset.canvas.height,
                 fps,
@@ -219,7 +213,7 @@ impl AppState {
 
         let mut manifest = self.store.create_project(&request, duration_ticks).await?;
         let project_dir = self.store.project_dir(manifest.id);
-        let compile = self.compile_project(&request, preset, &project_dir, &media.source, music, sfx, cutecube.as_ref()).await;
+        let compile = self.compile_project(&request, preset, &project_dir, &media.source, music, sfx, cutecube.as_ref(), None).await;
         match compile {
             Ok((artifacts, filmcraft_project, effectcraft_project, receipt)) => {
                 manifest.artifacts = artifacts;
@@ -250,7 +244,7 @@ impl AppState {
         }
     }
 
-    async fn compile_project(
+    pub(crate) async fn compile_project(
         &self,
         request: &DemoRequest,
         preset: &StylePreset,
@@ -259,13 +253,17 @@ impl AppState {
         music: &AudioItem,
         sfx: &AudioItem,
         cutecube: Option<&(u32, RenderedAnimation)>,
+        staged_title: Option<effectcraft::EffectCraftOutput>,
     ) -> anyhow::Result<(Vec<Artifact>, Artifact, Artifact, CompileReceipt)> {
         let highlight_text = match request.motion.as_ref().map(|selection| &selection.choice) {
             Some(Choice::EffectCraft { text }) => Some(text.trim()),
             _ => None,
         };
         let cube_ticks = match cutecube { Some((_, rendered)) => rendered.duration_ticks()?, None => None };
-        let title = effectcraft::create_title(&self.config, project_dir, preset, &request.title, highlight_text).await?;
+        let title = match staged_title {
+            Some(title) => title,
+            None => effectcraft::create_title(&self.config, project_dir, preset, &request.title, highlight_text).await?,
+        };
         let cube_artifact = if let Some((id, rendered)) = cutecube {
             let path = if request.motion.is_some() {
                 let owned = project_dir.join(format!("CuteCube-{id}-highlight.mov"));
@@ -330,7 +328,7 @@ impl AppState {
         Ok((artifacts, filmcraft_project.project, title.project, receipt))
     }
 
-    fn validate_request(&self, request: &DemoRequest) -> anyhow::Result<()> {
+    pub(crate) fn validate_request(&self, request: &DemoRequest) -> anyhow::Result<()> {
         anyhow::ensure!(!request.name.trim().is_empty() && request.name.len() <= 120, "project name must contain 1–120 bytes");
         anyhow::ensure!(request.title.len() <= 160, "title is too long");
         anyhow::ensure!(request.brief.len() <= 8_000, "brief is too long");
@@ -343,20 +341,35 @@ impl AppState {
     }
 
     pub async fn sync_effectcraft_as(&self, target: ProjectTarget, actor: Actor) -> anyhow::Result<ProjectManifest> {
-        self.rerender_outputs(target, actor, RenderChange::SyncEffect).await
+        self.render_and_publish(target, actor, true).await
     }
 
     pub async fn refresh_timeline_outputs_as(&self, target: ProjectTarget, actor: Actor) -> anyhow::Result<ProjectManifest> {
-        self.rerender_outputs(target, actor, RenderChange::Timeline).await
+        self.render_and_publish(target, actor, false).await
+    }
+
+    async fn render_and_publish(&self, target: ProjectTarget, actor: Actor, sync_effects: bool) -> anyhow::Result<ProjectManifest> {
+        let _guard = self.store.lock_writes().await?;
+        let project = self.store.ready_project_at(target).await?;
+        let filmcraft = project_render::native_revision(&project, "filmcraft").await?;
+        let effectcraft = if sync_effects { Some(project_render::native_revision(&project, "effectcraft").await?) } else { None };
+        let inputs = project_render::Inputs { filmcraft: &filmcraft, effectcraft: effectcraft.as_deref() };
+        let id = Uuid::new_v4();
+        let result = async {
+            project_render::prepare(self, &project, id, inputs).await?;
+            let prepared = project_render::publication(&self.store, target, id, inputs, actor).await?;
+            self.store.commit_render_outputs(&prepared.manifest, &prepared.operation, id, prepared.outputs).await?;
+            Ok(prepared.manifest)
+        }.await;
+        if !self.store.publication_pending().await? {
+            let _ = tokio::fs::remove_dir_all(self.store.render_job_dir(project.id, id)).await;
+        }
+        result
     }
 
     pub async fn set_effectcraft_title_as(&self, target: ProjectTarget, actor: Actor, before: &str, after: &str) -> anyhow::Result<ProjectManifest> {
         anyhow::ensure!(!after.trim().is_empty() && after.len() <= 160 && before.len() <= 8_000 && after != before,
             "invalid title edit: specify different, nonempty text of at most 160 bytes");
-        self.rerender_outputs(target, actor, RenderChange::Title { before, after }).await
-    }
-
-    async fn rerender_outputs(&self, target: ProjectTarget, actor: Actor, change: RenderChange<'_>) -> anyhow::Result<ProjectManifest> {
         let _guard = self.store.lock_writes().await?;
         let mut manifest = self.store.ready_project_at(target).await?;
         let filmcraft_project = manifest.native.filmcraft.clone().ok_or_else(|| anyhow::anyhow!("FilmCraft project is missing"))?;
@@ -369,37 +382,30 @@ impl AppState {
         let mut installed = Vec::new();
         let mut title_edit = None;
         let rendered = async {
-            if !matches!(change, RenderChange::Timeline) {
-                let source = manifest.native.effectcraft.as_ref().ok_or_else(|| anyhow::anyhow!("EffectCraft project is missing"))?;
-                let movie = manifest.artifact("title_alpha").ok_or_else(|| anyhow::anyhow!("title movie is missing"))?;
-                let title_preview = manifest.artifact("title_preview").ok_or_else(|| anyhow::anyhow!("title preview is missing"))?;
-                let new_movie = staging.join("title-alpha.mov");
-                let new_title_preview = staging.join("title-preview.png");
-                let render_source = if let RenderChange::Title { before, after } = change {
-                    let previous = tokio::fs::read(&source.path).await?;
-                    let info = effectcraft::inspect(&self.config, &source.path).await?;
-                    if effectcraft::editable_title(&self.config, &source.path, &info, Transport::Cli).await?.as_deref() != Some(before) {
-                        return Err(StateError::NativeConflict.into());
-                    }
-                    // Save next to the original to preserve relative footage references.
-                    let staged = source.path.with_file_name(format!(".cutbot-title-{}.ecproj", Uuid::new_v4()));
-                    title_edit = Some((source.path.clone(), staged.clone(), previous));
-                    effectcraft::stage_title(&self.config, &source.path, &staged, after).await?;
-                    staged
-                } else {
-                    source.path.clone()
-                };
-                effectcraft::render_project(&self.config, &render_source, &new_movie, &new_title_preview).await?;
-                // FilmCraft references the stable title path. Restore it if the final render fails QA.
-                install_with_history(&new_movie, &movie.path, &history, &mut installed).await?;
-                install_with_history(&new_title_preview, &title_preview.path, &history, &mut installed).await?;
-                if let Some(highlight) = manifest.artifact("effectcraft_highlight") {
-                    let new_highlight = staging.join("highlight-alpha.mov");
-                    effectcraft::render_highlight(&self.config, &render_source, &new_highlight).await?;
-                    let spec = overlay_spec(self.preset(&manifest.preset_id)?, HIGHLIGHT_END - HIGHLIGHT_START)?;
-                    media::verify_overlay(&self.config, &new_highlight, spec).await?;
-                    install_with_history(&new_highlight, &highlight.path, &history, &mut installed).await?;
-                }
+            let source = manifest.native.effectcraft.as_ref().ok_or_else(|| anyhow::anyhow!("EffectCraft project is missing"))?;
+            let movie = manifest.artifact("title_alpha").ok_or_else(|| anyhow::anyhow!("title movie is missing"))?;
+            let title_preview = manifest.artifact("title_preview").ok_or_else(|| anyhow::anyhow!("title preview is missing"))?;
+            let new_movie = staging.join("title-alpha.mov");
+            let new_title_preview = staging.join("title-preview.png");
+            let previous = tokio::fs::read(&source.path).await?;
+            let info = effectcraft::inspect(&self.config, &source.path).await?;
+            if effectcraft::editable_title(&self.config, &source.path, &info, Transport::Cli).await?.as_deref() != Some(before) {
+                return Err(StateError::NativeConflict.into());
+            }
+            // Save next to the original to preserve relative footage references.
+            let render_source = source.path.with_file_name(format!(".cutbot-title-{}.ecproj", Uuid::new_v4()));
+            title_edit = Some((source.path.clone(), render_source.clone(), previous));
+            effectcraft::stage_title(&self.config, &source.path, &render_source, after).await?;
+            effectcraft::render_project(&self.config, &render_source, &new_movie, &new_title_preview).await?;
+            // FilmCraft references the stable title path. Restore it if the final render fails QA.
+            install_with_history(&new_movie, &movie.path, &history, &mut installed).await?;
+            install_with_history(&new_title_preview, &title_preview.path, &history, &mut installed).await?;
+            if let Some(highlight) = manifest.artifact("effectcraft_highlight") {
+                let new_highlight = staging.join("highlight-alpha.mov");
+                effectcraft::render_highlight(&self.config, &render_source, &new_highlight).await?;
+                let spec = overlay_spec(self.preset(&manifest.preset_id)?, HIGHLIGHT_END - HIGHLIGHT_START)?;
+                media::verify_overlay(&self.config, &new_highlight, spec).await?;
+                install_with_history(&new_highlight, &highlight.path, &history, &mut installed).await?;
             }
             let new_preview = staging.join("preview.png");
             let new_export = staging.join("final.mp4");
@@ -434,14 +440,9 @@ impl AppState {
         if let Some(video) = manifest.artifacts.iter_mut().find(|artifact| artifact.role == "preview_video") {
             audit.record_in(&mut video.metadata);
         }
-        let (kind, summary, title_change) = match change {
-            RenderChange::Timeline => ("timeline.render", "已从 .fcproj 重新生成并验收成片", None),
-            RenderChange::SyncEffect => ("effectcraft.sync", "已从 .ecproj 重渲动效并验收成片", None),
-            RenderChange::Title { before, after } => ("effectcraft.title.edit", "已修改原生片头文字并验收成片", Some(json!({"before":before,"after":after}))),
-        };
-        let mut payload = json!({"filmcraft":filmcraft_project.path,"preview":preview.path,"export":export.path,"history":history});
-        if let Some(title_change) = title_change { payload["title_change"] = title_change; }
-        let (manifest, _) = self.store.record(manifest, actor, kind, summary, payload).await?;
+        let payload = json!({"filmcraft":filmcraft_project.path,"preview":preview.path,"export":export.path,"history":history,
+            "title_change":{"before":before,"after":after}});
+        let (manifest, _) = self.store.record(manifest, actor, "effectcraft.title.edit", "已修改原生片头文字并验收成片", payload).await?;
         Ok(manifest)
     }
 
@@ -533,14 +534,14 @@ impl AppState {
     }
 }
 
-fn overlay_spec(preset: &StylePreset, ticks: i64) -> anyhow::Result<ExportSpec> {
+pub(crate) fn overlay_spec(preset: &StylePreset, ticks: i64) -> anyhow::Result<ExportSpec> {
     let rate = preset.canvas.frame_rate;
     let frames = rate.frames_for_ticks(ticks)?;
     anyhow::ensure!(frames > 0, "overlay duration must be positive");
     Ok(ExportSpec { width: preset.canvas.width, height: preset.canvas.height, rate, frames })
 }
 
-fn select_audio<'a>(library: &'a [AudioItem], id: Option<Uuid>, fallback: &'a AudioItem) -> anyhow::Result<&'a AudioItem> {
+pub(crate) fn select_audio<'a>(library: &'a [AudioItem], id: Option<Uuid>, fallback: &'a AudioItem) -> anyhow::Result<&'a AudioItem> {
     let Some(id) = id else { return Ok(fallback); };
     library.iter().find(|item| item.id == id && item.kind == fallback.kind)
         .ok_or_else(|| anyhow::anyhow!("selected {:?} item not found: {id}", fallback.kind))
