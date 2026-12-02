@@ -53,6 +53,7 @@
         </nav>
         <div class="header-end">
           <span id="connectionStatus" class="connection" role="status"><span id="connectionDot" class="dot" aria-hidden="true"></span><span id="connectionLabel">正在连接</span></span>
+          <button type="button" id="showRoughCut" class="button primary" data-lock aria-haspopup="dialog" aria-controls="roughCutDialog" disabled>AI 粗剪</button>
           <a data-page="settings" class="tool preferences-link" href="#settings" aria-label="偏好设置" title="偏好设置"><svg class="icon" aria-hidden="true"><use href="#i-preferences"/></svg></a>
         </div>
       </div>
@@ -357,6 +358,37 @@
         <p class="hint">在 PhotoCraft 可替换底图、改文字或嵌入图片。保存并关闭文档后再更新 PNG；不会改动视频。</p>
       </section>
     </div>
+  </dialog>
+
+  <dialog id="roughCutDialog" class="dialog compose-dialog" aria-labelledby="roughCutHeading">
+    <header class="dialog-header"><h2 id="roughCutHeading">AI 粗剪</h2><button type="button" data-close="roughCutDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <form id="roughCutForm">
+      <div class="dialog-body stack">
+        <label>工程名称<input name="name" id="roughCutName" maxlength="120" required></label>
+        <label>视频素材<input type="file" name="clips" id="roughCutFiles" accept=".mp4,.mov" multiple required></label>
+        <p class="hint">最多 4 段 MP4 / MOV，每段不超过 90 秒。软件内调用仅发送剪辑要求和抽取的样帧。</p>
+        <label>剪辑要求<textarea name="brief" id="roughCutBrief" maxlength="4000" rows="3" required placeholder="例如：用全景建立场景，然后切到人物特写。"></textarea></label>
+        <div class="field-row">
+          <label>规划方式<select name="provider" id="roughCutProvider"></select></label>
+          <label>模型 ID<input name="model" id="roughCutModel" maxlength="200" placeholder="使用 Provider 的默认模型"></label>
+        </div>
+      </div>
+      <footer class="dialog-footer"><button type="submit" id="generateRoughCut" class="button primary" data-lock>生成剪辑方案</button></footer>
+    </form>
+    <section id="roughCutReview" hidden>
+      <div class="dialog-body stack">
+        <h3 id="roughCutReviewTitle">待确认方案</h3>
+        <p id="roughCutDetails" class="hint"></p>
+        <code id="roughCutRunId" class="hint" hidden></code>
+        <ol id="roughCutClips" class="rough-cut-clips"></ol>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" id="newRoughCut" class="button text-button" data-lock>新方案</button>
+        <button type="button" id="refreshRoughCut" class="button secondary" data-lock>刷新方案</button>
+        <button type="button" id="applyRoughCut" class="button primary" data-lock hidden>确认并导出</button>
+      </footer>
+    </section>
+    <p id="roughCutStatus" class="notice" role="status" hidden></p>
   </dialog>
 
   <dialog id="composeDialog" class="dialog compose-dialog" aria-labelledby="composeTitle">

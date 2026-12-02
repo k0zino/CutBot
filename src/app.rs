@@ -498,6 +498,7 @@ impl AppState {
     }
 
     pub async fn open_native(&self, project_id: Uuid, engine: &str) -> anyhow::Result<String> {
+        let _guard = self.store.lock_reads().await?;
         let project = self.store.project(project_id).await?;
         let (desktop, artifact) = match engine {
             "filmcraft" => (self.config.filmcraft.desktop.as_ref(), project.native.filmcraft.as_ref()),

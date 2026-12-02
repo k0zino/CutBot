@@ -108,7 +108,7 @@ ticks = seconds * 254016000000
 
 ## 当前边界
 
-这是**语义级外部 Agent 桥**，已覆盖上下文、原生检查、标记、渲染、EffectCraft 回同步和 CuteCube 搜索。通用 `apply_edit_ops`、完整撤销/重做、按任务路由的模型规划尚未暴露为 MCP 工具；这些属于下一阶段的 EditOps 协议。
+这是**语义级外部 Agent 桥**，已覆盖上下文、原生检查、标记、渲染、EffectCraft 回同步和 CuteCube 搜索。[EditOp v1](EDIT_OPS.md) 可由操作者通过 CLI 或本机 HTTP 提交，目前未开放为 MCP 工具，也没有完整撤销/重做或自动模型规划。
 
 ## 验证
 

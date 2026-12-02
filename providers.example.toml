@@ -21,6 +21,12 @@ api_key = { env = "ANTHROPIC_API_KEY" }
 # default_model = "your-claude-model"
 
 [[providers]]
+id = "opencode-go"
+protocol = "opencode-go-decision"
+default_model = "gemini-decision-1"
+api_key = { env = "OPENCODE_GO_API_KEY" }
+
+[[providers]]
 id = "gemini"
 protocol = "gemini-generate-content"
 enabled = true

@@ -165,7 +165,7 @@ fn bounded_duration(project: &Value, item: &Value, start: i64, end: i64) -> anyh
     Ok(duration)
 }
 
-fn sequence_spec(sequence: &Value) -> anyhow::Result<(ExportSpec, i64)> {
+pub(super) fn sequence_spec(sequence: &Value) -> anyhow::Result<(ExportSpec, i64)> {
     let settings = &sequence["settings"];
     let spec = (|| Some(ExportSpec {
         width: u32::try_from(settings["width"].as_u64()?).ok()?,
@@ -185,7 +185,7 @@ pub async fn refresh_outputs(config: &Config, project: &Path, preview: &Path, ex
     Ok(duration)
 }
 
-async fn render_outputs(config: &Config, project: &Path, preview: &Path, export: &Path, spec: ExportSpec, duration: i64) -> anyhow::Result<()> {
+pub(super) async fn render_outputs(config: &Config, project: &Path, preview: &Path, export: &Path, spec: ExportSpec, duration: i64) -> anyhow::Result<()> {
     let cli = config.filmcraft_cli()?;
     let preview_time = if duration > 3 * TICKS_PER_SECOND / 2 { "1.5" } else { "0" };
     run(cli, &strings(&[

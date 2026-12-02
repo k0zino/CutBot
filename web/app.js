@@ -5,11 +5,13 @@ import { mountCovers } from './covers.js';
 const $ = selector => document.querySelector(selector);
 const pages = ['studio', 'subtitles', 'library', 'prompts', 'settings'];
 const TICKS = 254016000000n;
-const renderKinds = new Set(['project.compile', 'timeline.render', 'effectcraft.sync', 'effectcraft.title.edit']);
+const renderKinds = new Set(['project.compile', 'project.rough_cut', 'timeline.render', 'effectcraft.sync', 'effectcraft.title.edit']);
 const state = { data: null, providers: null, preset: 'minecraft-fast', cube: null, busy: false, busyDialog: null, page: null };
 const desk = { engine: 'filmcraft', key: null, request: 0, pending: new Set(), view: null, timeline: null, marker: null };
 const activity = { actor: 'all', following: true, polling: false };
 const motion = { plan: null, choice: null };
+const roughCut = { run: null };
+const roughCutStorageKey = 'cutbot.pending-rough-cut';
 const promptBank = { items: null, selected: null, dirty: false, loading: false };
 const promptPurposes = { general: '通用', planning: '剪辑方案', subtitles: '字幕校对' };
 const assetNames = { gold_ingot: '金锭', diamond: '钻石', iron_ingot: '铁锭' };
@@ -102,6 +104,11 @@ function readyProviders() {
   return (state.providers || []).filter(provider => provider.configured && provider.adapter_available);
 }
 
+function roughCutProviders() {
+  return readyProviders().filter(provider => provider.capabilities.vision
+    && (provider.capabilities.structured_output || provider.protocol === 'opencode-go-decision'));
+}
+
 function updateControls() {
   const locked = state.busy || desk.pending.size > 0;
   for (const control of document.querySelectorAll('[data-lock], [data-compose]')) control.disabled = locked || !state.data;
@@ -113,7 +120,8 @@ function updateControls() {
   $('#composeRequirements').textContent = missing.length ? `生成样片需要 ${missing.join('、')}。安装后请重新打开 CutBot。` : '';
   $('#generate').disabled = locked || !state.preset || !!missing.length || (!!$('#motionScene').value && !motion.choice);
   $('#planMotion').disabled = locked || !state.data || !$('#motionScene').value;
-  $('#generateModel').disabled = locked || !readyProviders().length;
+  $('#generateModel').disabled = locked || !$('#modelProvider').value;
+  $('#showRoughCut').disabled = locked || !state.data?.health.filmcraft.available;
   $('#showMarker').hidden = !!live.session || desk.engine !== 'filmcraft';
   $('#showMarker').disabled = locked || !desk.view?.sequence;
   $('#liveSource').disabled = locked || !!live.session;
@@ -225,6 +233,16 @@ function renderProjects() {
   if (!projects.length) list.append(element('p', 'empty-line', '尚无工程'));
 
   const ready = project?.status === 'ready';
+  const effectTab = $('[data-native="effectcraft"]');
+  effectTab.hidden = !project?.native?.effectcraft;
+  if (effectTab.hidden && desk.engine === 'effectcraft') {
+    desk.engine = 'filmcraft';
+    $('[data-native="filmcraft"]').setAttribute('aria-pressed', 'true');
+    effectTab.setAttribute('aria-pressed', 'false');
+    $('#filmDesk').hidden = false;
+    $('#effectDesk').hidden = true;
+    closeTitleEditor();
+  }
   $('#activeTitle').textContent = project?.name || '工作台';
   $('#emptyProject').hidden = ready;
   workspace.hidden = !ready;
@@ -251,11 +269,16 @@ function renderProjects() {
   revision.textContent = `R${project.revision}`;
   revision.title = `已提交版本 R${project.revision}`;
   video.dataset.projectId = project.id;
-  const exportRevision = operations.findLast(operation => renderKinds.has(operation.kind))?.revision ?? project.revision;
+  const exportRevision = operations.findLast(operation => renderKinds.has(operation.kind)
+    || (operation.kind === 'timeline.edit_batch' && operation.payload?.receipt?.media_refreshed === true))?.revision ?? project.revision;
   video.dataset.exportRevision = exportRevision;
   const file = projectUrl(project, `artifact/preview_video?v=${exportRevision}`);
   video.poster = projectUrl(project, `artifact/preview_image?v=${exportRevision}`);
-  $('#effectPreview').src = projectUrl(project, `artifact/title_preview?v=${exportRevision}`);
+  if (project.artifacts.some(artifact => artifact.role === 'title_preview')) {
+    $('#effectPreview').src = projectUrl(project, `artifact/title_preview?v=${exportRevision}`);
+  } else {
+    $('#effectPreview').removeAttribute('src');
+  }
   if (video.getAttribute('src') !== file) {
     pendingSeek = mediaLoaded ? { seconds: video.currentTime, resume: !video.paused && !video.ended } : null;
     video.src = file;
@@ -349,6 +372,11 @@ async function loadNativeView(force = false) {
       const names = new Map([['source.mp4', '合成底片'], ['title-alpha.mov', 'EffectCraft 片头'], ['highlight-alpha.mov', 'EffectCraft 亮点']]);
       const cube = project.artifacts.find(artifact => artifact.role === 'cutecube_animation');
       if (cube) names.set(cube.path.split(/[\\/]/).pop(), `CuteCube #${cube.metadata?.template_id || '模板'}`);
+      for (const artifact of project.artifacts) {
+        if (artifact.provider === 'upload' && artifact.metadata?.name) {
+          names.set(artifact.path.split(/[\\/]/).pop(), artifact.metadata.name);
+        }
+      }
       for (const audio of state.data.library) names.set(audio.path.split(/[\\/]/).pop(), audio.name);
       const operations = state.data.operations.filter(operation => operation.actor === 'ai' && (!session || operation.revision <= session.status.base_revision));
       const latest = session ? null : state.data.operations.at(-1);
@@ -386,7 +414,9 @@ function renderActivity() {
   const rows = operations.slice().reverse().filter(op => activity.actor === 'all' || activity.actor === op.actor).map(operation => {
     const row = element('article', `operation ${operation.actor === 'ai' ? 'agent-operation' : ''}`);
     const heading = element('header', 'operation-head');
-    const name = { human: '人工', system: '系统', ai: 'Agent · MCP' }[operation.actor] || operation.actor;
+    const name = operation.kind === 'project.rough_cut'
+      ? (operation.payload?.planner?.kind === 'provider' ? '模型 · API' : '外部 Agent')
+      : ({ human: '人工', system: '系统', ai: 'Agent · MCP' }[operation.actor] || operation.actor);
     const time = element('time', '', dateFormat.format(new Date(operation.created_at)));
     time.dateTime = operation.created_at;
     heading.append(element('code', '', `R${operation.revision}`), element('strong', '', name), time);
@@ -940,9 +970,10 @@ function renderProviders() {
       element('small', '', `声明能力：${capabilities.join(' / ') || '文本'} · 未在此验证模型`));
     return item;
   }));
+  const chatProviders = ready.filter(provider => provider.protocol !== 'opencode-go-decision');
   const selected = $('#modelProvider').value;
-  $('#modelProvider').replaceChildren(...(ready.length ? ready.map(provider => new Option(provider.id, provider.id)) : [new Option('没有已配置的 Provider', '')]));
-  if (ready.some(provider => provider.id === selected)) $('#modelProvider').value = selected;
+  $('#modelProvider').replaceChildren(...(chatProviders.length ? chatProviders.map(provider => new Option(provider.id, provider.id)) : [new Option('没有已配置的 Provider', '')]));
+  if (chatProviders.some(provider => provider.id === selected)) $('#modelProvider').value = selected;
 }
 
 // Desktop splitter only changes the visible panel sizes, never the project.
@@ -1247,7 +1278,7 @@ $('#showEngineDownloads').onclick = () => {
   $('#enginesHeading').focus();
 };
 for (const closer of document.querySelectorAll('[data-close]')) closer.onclick = () => $(`#${closer.dataset.close}`).close();
-for (const dialog of [$('#composeDialog'), $('#importDialog'), $('#markerDialog'), $('#coverDialog'), handoffDialog]) dialog.addEventListener('cancel', event => {
+for (const dialog of [$('#composeDialog'), $('#importDialog'), $('#markerDialog'), $('#coverDialog'), $('#roughCutDialog'), handoffDialog]) dialog.addEventListener('cancel', event => {
   if (state.busyDialog === dialog) event.preventDefault();
 });
 function renderMotionPlan() {
@@ -1353,6 +1384,124 @@ $('#importForm').onsubmit = event => {
       await reloadAfterWrite(undefined, '#libraryStatus', '已加入本机素材库');
     } catch (error) { await showWriteError('#importStatus', error); }
   }, $('#importDialog'));
+};
+
+function renderRoughCut() {
+  const run = roughCut.run;
+  $('#roughCutForm').hidden = !!run;
+  $('#roughCutReview').hidden = !run;
+  if (!run) return;
+  const pending = run.status === 'pending_confirmation';
+  $('#roughCutReviewTitle').textContent = pending ? '待确认方案' : '等待外部 Agent 提交方案';
+  $('#roughCutRunId').hidden = pending;
+  $('#roughCutRunId').textContent = run.run_id;
+  $('#roughCutDetails').textContent = pending
+    ? `${run.name} · ${run.planner.model || '外部 Agent'} · ${run.duration_frames} 帧 / 30 fps`
+    : '将任务 ID 交给已连接 CutBot 的 Agent，提交后刷新方案。';
+  const items = pending ? run.clips.map(clip => {
+    const source = run.sources[clip.source - 1];
+    const row = element('li');
+    const content = element('div', 'rough-cut-clip');
+    const frame = source.sample_frames.find(frame => frame >= clip.in_frame && frame < clip.out_frame);
+    if (frame !== undefined) {
+      const image = element('img');
+      image.src = `/api/rough-cuts/${run.run_id}/samples/${clip.source}/${frame}`;
+      image.alt = `${source.name} 第 ${frame} 帧`;
+      content.append(image);
+    }
+    content.append(element('span', '', `${source.name} · 第 ${clip.in_frame} 帧起至第 ${clip.out_frame} 帧前`));
+    row.append(content);
+    return row;
+  }) : run.sources.map(source => element('li', '', `${source.name} · ${source.frames} 帧`));
+  $('#roughCutClips').replaceChildren(...items);
+  $('#applyRoughCut').hidden = !pending;
+  $('#refreshRoughCut').hidden = pending;
+}
+
+function rememberRoughCut(run) {
+  roughCut.run = run;
+  try {
+    if (run) sessionStorage.setItem(roughCutStorageKey, run.run_id);
+    else sessionStorage.removeItem(roughCutStorageKey);
+  } catch { /* The current dialog still works without browser storage. */ }
+  renderRoughCut();
+}
+
+async function refreshRoughCut(id) {
+  if (!id) return;
+  notice('#roughCutStatus', '正在读取剪辑方案…');
+  try {
+    const run = await api(`/api/rough-cuts/${id}`);
+    if (run.status === 'verified') {
+      rememberRoughCut(null);
+      $('#roughCutDialog').close();
+      goTo('studio');
+      await reloadAfterWrite(run.project.id, '#studioStatus', '原生工程和 MP4 已验收');
+      return;
+    }
+    rememberRoughCut(run);
+    notice('#roughCutStatus');
+  } catch (error) {
+    if (error.code === 'rough_cut_missing') rememberRoughCut(null);
+    notice('#roughCutStatus', error.message, true);
+  }
+}
+
+$('#roughCutProvider').onchange = () => {
+  const provider = roughCutProviders().find(item => item.id === $('#roughCutProvider').value);
+  $('#roughCutModel').disabled = !provider;
+  $('#roughCutModel').value = '';
+  $('#roughCutModel').placeholder = provider?.default_model || '输入支持视觉的模型 ID';
+};
+$('#showRoughCut').onclick = () => {
+  const dialog = $('#roughCutDialog');
+  const providers = roughCutProviders();
+  const select = $('#roughCutProvider');
+  const selected = select.value;
+  select.replaceChildren(...providers.map(provider => new Option(
+    provider.protocol === 'opencode-go-decision' ? 'OpenCode Go' : provider.id, provider.id,
+  )), new Option('外部 Agent', ''));
+  select.value = providers.some(provider => provider.id === selected) ? selected
+    : (providers.find(provider => provider.protocol === 'opencode-go-decision')?.id || providers[0]?.id || '');
+  select.onchange();
+  renderRoughCut();
+  notice('#roughCutStatus');
+  dialog.showModal();
+  let saved;
+  try { saved = sessionStorage.getItem(roughCutStorageKey); } catch { /* Browser storage can be disabled. */ }
+  void work(() => refreshRoughCut(roughCut.run?.run_id || saved), dialog);
+};
+$('#newRoughCut').onclick = () => { rememberRoughCut(null); notice('#roughCutStatus'); };
+$('#refreshRoughCut').onclick = () => work(() => refreshRoughCut(roughCut.run?.run_id), $('#roughCutDialog'));
+$('#roughCutForm').onsubmit = event => {
+  event.preventDefault();
+  const files = [...$('#roughCutFiles').files];
+  if (files.length > 4 || files.reduce((total, file) => total + file.size, 0) > 256 * 1024 * 1024) {
+    notice('#roughCutStatus', '最多选择 4 段视频，文件总大小上限为 256 MiB。', true);
+    return;
+  }
+  const form = new FormData(event.currentTarget);
+  void work(async () => {
+    notice('#roughCutStatus', form.get('provider') ? '正在抽帧并请求模型生成方案…' : '正在准备素材与样帧…');
+    try {
+      rememberRoughCut(await api('/api/rough-cuts', { method: 'POST', body: form }));
+      notice('#roughCutStatus');
+    } catch (error) { notice('#roughCutStatus', error.message, true); }
+  }, $('#roughCutDialog'));
+};
+$('#applyRoughCut').onclick = () => {
+  const run = roughCut.run;
+  if (run?.status !== 'pending_confirmation') return;
+  void work(async () => {
+    notice('#roughCutStatus', '正在生成并验收 FilmCraft 工程和 MP4…');
+    try {
+      const project = await post(`/api/rough-cuts/${run.run_id}/apply`, { expected_revision: run.expected_revision, confirmed: true });
+      rememberRoughCut(null);
+      $('#roughCutDialog').close();
+      goTo('studio');
+      await reloadAfterWrite(project.id, '#studioStatus', '原生工程和 MP4 已验收');
+    } catch (error) { notice('#roughCutStatus', error.message, true); }
+  }, $('#roughCutDialog'));
 };
 
 $('#modelForm').onsubmit = event => {

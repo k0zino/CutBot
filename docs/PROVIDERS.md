@@ -6,6 +6,7 @@ Provider 层是独立的 Rust 公共模块（`cutbot_harness::providers`），�
 
 - 统一的文本、图片、工具调用、JSON Schema、reasoning 和用量模型；
 - OpenAI Responses、OpenAI Chat Completions、Anthropic Messages、Gemini generateContent、Ollama chat 的实际 HTTP 协议映射；
+- OpenCode Go 的 System One 视觉 Decision 接口，用于为短视频选择剪辑方案；
 - Azure OpenAI 与 Vertex Gemini 的独立资源路径和鉴权；
 - AWS Bedrock Converse 可选原生 SDK 适配器；
 - Provider Registry、能力覆盖、按任务路由和显式 fallback；
@@ -14,7 +15,7 @@ Provider 层是独立的 Rust 公共模块（`cutbot_harness::providers`），�
 - HTTP API、CLI 和 Web 控制台入口；
 - 本地 Mock 合约测试，不需要真实付费账户。
 
-**尚未发起真实 Provider 账户请求。** 当前验证的是协议与运行逻辑的 Mock 测试，不代表每家账户、每个模型或所有功能均已实测。
+已用真实 OpenCode Go 账户和 `gemini-decision-1` 完成合成样片的粗剪联调。真实拍摄素材的剪辑质量待验收。 [验收记录](VERIFICATION.md#ai-粗剪联调)
 
 ## 两种驾驶方式
 
@@ -27,7 +28,7 @@ CutBot 的模型接入分为两条路径，共用同一套工程状态与原生�
 
 ## 内置 Provider Catalog
 
-没有 `providers.toml` 时使用内置目录。模型 ID 不硬编码，调用时指定，避免模型目录过期。
+没有 `providers.toml` 时使用内置目录。通用 Provider 的模型 ID 由用户选择，OpenCode Go 粗剪使用适配器验证过的 Decision 模型范围。
 
 | 协议 | Provider ID |
 |---|---|
@@ -36,6 +37,7 @@ CutBot 的模型接入分为两条路径，共用同一套工程状态与原生�
 | `gemini-generate-content` | `gemini` |
 | `azure-openai` | `azure-openai`（需填资源与 deployment） |
 | `vertex-gemini` | `vertex-gemini`（需填 project、location 与 OAuth token） |
+| `opencode-go-decision` | `opencode-go` |
 | `bedrock-converse` | `aws-bedrock`（需 Cargo feature） |
 | `ollama` | `ollama` |
 | `openai-compatible` | `mistral`、`cohere`、`xai`、`deepseek`、`moonshot`、`zhipu`、`qwen`、`doubao`、`minimax`、`hunyuan`、`qianfan`、`stepfun`、`baichuan`、`yi`、`modelscope`、`openrouter`、`groq`、`together`、`fireworks`、`siliconflow`、`cerebras`、`sambanova`、`deepinfra`、`perplexity`、`github-models`、`nvidia-nim` |
@@ -78,6 +80,24 @@ allow_fallback = false
 支持 `api_key = { env = "NAME" }` / `{ file = "PATH" }`，OAuth 使用 `access_token` 的同两种引用。不会把密钥内容存入配置对象、状态 API、工程或操作日志。
 
 `providers.toml` 存在时会替换内置目录，便于企业只暴露允许的 Provider。也可用 `CUTBOT_PROVIDERS_CONFIG=/path/config.toml` 指定其他文件。
+
+## 用 OpenCode Go 粗剪
+
+内置目录从启动进程的 `OPENCODE_GO_API_KEY` 环境变量读取 SecretRef。已有自定义配置时，可以增加对应条目，也可以使用一个位于工作区之外的私有密钥文件。
+
+```toml
+[[providers]]
+id = "opencode-go"
+protocol = "opencode-go-decision"
+default_model = "gemini-decision-1"
+api_key = { env = "OPENCODE_GO_API_KEY" }
+```
+
+打开工作台的「AI 粗剪」，上传 1–4 个 MP4 或 MOV 并填写要求。当前支持每段最多 90 秒、视频从零起点开始的单视频轨文件，每个文件可有一条音轨。选择「OpenCode Go」再点击「生成剪辑方案」，CutBot 会把要求和已编号的本机 JPEG 样帧发到官方 Decision 接口。模型从合法候选中选择方案，例如单段选取或调换两段次序。该适配器接受 `gemini-decision-1` 和 `gpt-6-luna-decision`，真实账户验收使用前者。 [OpenCode Go Decision 接口](https://opencode.ai/docs/console/go/#decision-models)
+
+检查方案预览，点击「确认并导出」后，FilmCraft 创建新工程，CutBot 回读片段与音轨并检查 H.264/AAC MP4。确认记录包含来源、基线 revision、所选帧范围和原生验收结果。方案进入待确认状态，关闭对话框后可以重新打开查看。
+
+同一流程也可交给外部 Agent。上传时选择「外部 Agent」，把显示的任务 ID 交给 Agent。它可以在本机读取 `GET /api/rough-cuts/{id}` 及 `GET /api/rough-cuts/{id}/samples/{source}/{frame}`，再用 `POST /api/rough-cuts/{id}/proposal` 提交正文 `{"expected_revision":1,"clips":[{"source":1,"in_frame":15,"out_frame":60}]}`。素材号从 1 开始，帧号按 30 fps 从 0 开始，结束帧为开区间。回到工作台「刷新方案」并确认导出。
 
 ## 能力协商
 

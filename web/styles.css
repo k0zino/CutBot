@@ -391,6 +391,11 @@ summary.settings-row:hover { background: var(--hover); }
 .dialog-body .notice { margin: 0; }
 .handoff-warnings { margin: 6px 0 0; padding: 0 0 0 20px; font-size: 12px; overflow-wrap: anywhere; }
 .handoff-warnings li + li { margin-top: 6px; }
+.rough-cut-clips { margin: 0; padding-left: 23px; overflow-wrap: anywhere; }
+.rough-cut-clips li { padding-block: 5px; }
+.rough-cut-clip { display: flex; align-items: center; gap: 10px; }
+.rough-cut-clip img { width: 76px; height: 48px; object-fit: contain; background: var(--inset); border-radius: 4px; }
+#roughCutRunId { overflow-wrap: anywhere; }
 #showEngineDownloads { margin-top: 6px; }
 .cover-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 6px; }
 .cover-controls label { flex: 1 1 160px; }

@@ -1,8 +1,11 @@
 pub mod cutecube;
 pub mod effectcraft;
 pub mod filmcraft;
+pub mod filmcraft_assembly;
+pub mod filmcraft_edit;
 pub mod filmcraft_live;
 pub mod media;
 pub mod photocraft;
 pub mod process;
+pub mod rough_cut_media;
 pub mod whisper;

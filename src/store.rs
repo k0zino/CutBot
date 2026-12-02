@@ -54,9 +54,18 @@ impl Store {
         Self::locked(file.try_lock_shared(), file)
     }
 
+    pub async fn lock_rough_cut_plans(&self) -> anyhow::Result<FileLock> {
+        let file = self.open_named_lock(".rough-cut-plan.lock").await?;
+        Self::locked(file.try_lock(), file)
+    }
+
     async fn open_lock(&self) -> anyhow::Result<File> {
+        self.open_named_lock(".cutbot-write.lock").await
+    }
+
+    async fn open_named_lock(&self, name: &str) -> anyhow::Result<File> {
         Ok(fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
-            .open(self.root.join(".cutbot-write.lock")).await?.into_std().await)
+            .open(self.root.join(name)).await?.into_std().await)
     }
 
     fn locked(result: Result<(), TryLockError>, file: File) -> anyhow::Result<FileLock> {
@@ -124,6 +133,13 @@ impl Store {
         };
         let project: ProjectManifest = serde_json::from_slice(&bytes)?;
         anyhow::ensure!(project.id == id, "project manifest ID does not match its directory: {id}");
+        if let Some(revision) = project.revision.checked_add(1) {
+            // A batch publishes its manifest last. After an interruption do not edit
+            // or report a mixture of the old manifest and the staged artifacts.
+            if fs::try_exists(self.history_dir(id, revision).join(".edit-pending")).await? {
+                return Err(StateError::EditRecoveryRequired { project_id: id, revision }.into());
+            }
+        }
         Ok(project)
     }
 
@@ -177,27 +193,96 @@ impl Store {
         summary: impl Into<String>,
         payload: serde_json::Value,
     ) -> anyhow::Result<(ProjectManifest, Operation)> {
-        manifest.revision += 1;
-        manifest.updated_at = Utc::now();
-        let operation = Operation {
-            id: Uuid::new_v4(),
-            project_id: manifest.id,
-            revision: manifest.revision,
-            actor,
-            kind: kind.into(),
-            summary: summary.into(),
-            payload,
-            created_at: manifest.updated_at,
-        };
+        let operation = advance(&mut manifest, actor, kind.into(), summary.into(), payload)?;
         self.save_project(&manifest).await?;
+        append_operation(&self.operations_file(manifest.id), &operation).await?;
+        Ok((manifest, operation))
+    }
+
+    /// Publish a new project after its staged artifacts have passed verification.
+    /// Readers discover the project only once the manifest is in place.
+    pub async fn publish_new(
+        &self,
+        mut manifest: ProjectManifest,
+        actor: Actor,
+        kind: &str,
+        summary: String,
+        payload: serde_json::Value,
+    ) -> anyhow::Result<ProjectManifest> {
+        let operation = advance(&mut manifest, actor, kind.into(), summary, payload)?;
         let mut line = serde_json::to_vec(&operation)?;
         line.push(b'\n');
-        let mut file = fs::OpenOptions::new().create(true).append(true)
-            .open(self.operations_file(manifest.id)).await?;
-        use tokio::io::AsyncWriteExt;
-        file.write_all(&line).await?;
-        file.sync_all().await?;
-        Ok((manifest, operation))
+        atomic_write(&self.operations_file(manifest.id), &line).await?;
+        self.save_project(&manifest).await?;
+        Ok(manifest)
+    }
+
+    /// Publish a verified batch under the data-directory write lock. Keep the previous
+    /// files in history, roll back I/O failures, and publish the new revision last.
+    /// An interrupted (rather than failed) commit requires recovery, not another edit.
+    pub async fn record_with_replacements(
+        &self,
+        mut manifest: ProjectManifest,
+        actor: Actor,
+        kind: &str,
+        summary: String,
+        payload: serde_json::Value,
+        replacements: &[(PathBuf, PathBuf)],
+    ) -> anyhow::Result<()> {
+        let operation = advance(&mut manifest, actor, kind.into(), summary, payload)?;
+        let dir = self.project_dir(manifest.id);
+        let log = self.operations_file(manifest.id);
+        let staged_log = tempfile::Builder::new().prefix(".edit-log-").tempfile_in(&dir)?.into_temp_path();
+        fs::copy(&log, &staged_log).await?;
+        append_operation(&staged_log, &operation).await?;
+
+        let history = self.history_dir(manifest.id, manifest.revision);
+        let history_root = dir.join("history");
+        fs::create_dir_all(&history_root).await?;
+        // Older render rollbacks can leave an empty directory for this revision.
+        match fs::remove_dir(&history).await {
+            Ok(()) => (),
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            Err(error) => return Err(anyhow::Error::new(error).context("could not reserve next revision's history")),
+        }
+        let backup_dir = tempfile::Builder::new().prefix(".edit-backup-").tempdir_in(&history_root)?;
+        let mut files = Vec::new();
+        let replacements = replacements.iter().map(|(staged, target)| (staged.as_path(), target.as_path()))
+            .chain(std::iter::once((&*staged_log, log.as_path())));
+        for (staged, target) in replacements {
+            let name = target.file_name().ok_or_else(|| anyhow::anyhow!("replacement has no filename"))?;
+            let backup = backup_dir.path().join(name);
+            anyhow::ensure!(!fs::try_exists(&backup).await?, "duplicate EditOp replacement filename");
+            fs::copy(target, &backup).await?;
+            files.push((staged, target, history.join(name)));
+        }
+        // The recovery marker is visible only when every pre-edit file is backed up.
+        fs::write(backup_dir.path().join(".edit-pending"), b"").await?;
+        fs::rename(backup_dir.path(), &history).await?;
+        let mut installed = 0;
+        let published = async {
+            for (staged, target, _) in &files {
+                fs::rename(staged, target).await?;
+                installed += 1;
+            }
+            self.save_project(&manifest).await
+        }.await;
+        if let Err(error) = published {
+            for (_, target, backup) in files[..installed].iter().rev() {
+                if let Err(restore) = fs::copy(backup, target).await {
+                    return Err(error.context(format!("EditOp rollback failed ({restore}); backups at {}", history.display())));
+                }
+            }
+            fs::remove_dir_all(&history).await?;
+            return Err(error);
+        }
+        let _ = fs::remove_file(history.join("operations.jsonl")).await;
+        let _ = fs::remove_file(history.join(".edit-pending")).await;
+        Ok(())
+    }
+
+    fn history_dir(&self, id: Uuid, revision: u64) -> PathBuf {
+        self.project_dir(id).join("history").join(format!("revision-{revision}"))
     }
 
     pub async fn operations(&self, id: Uuid) -> anyhow::Result<Vec<Operation>> {
@@ -209,6 +294,26 @@ impl Store {
         source.lines().filter(|line| !line.trim().is_empty())
             .map(|line| serde_json::from_str(line).map_err(Into::into)).collect()
     }
+}
+
+fn advance(manifest: &mut ProjectManifest, actor: Actor, kind: String, summary: String, payload: serde_json::Value) -> anyhow::Result<Operation> {
+    manifest.revision = manifest.revision.checked_add(1).ok_or_else(|| anyhow::anyhow!("project revision exhausted"))?;
+    manifest.updated_at = Utc::now();
+    Ok(Operation {
+        id: Uuid::new_v4(), project_id: manifest.id, revision: manifest.revision, actor, kind, summary,
+        payload, created_at: manifest.updated_at,
+    })
+}
+
+async fn append_operation(path: &Path, operation: &Operation) -> anyhow::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut line = serde_json::to_vec(operation)?;
+    line.push(b'\n');
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(path).await?;
+    file.write_all(&line).await?;
+    file.sync_all().await?;
+    Ok(())
 }
 
 pub async fn atomic_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> anyhow::Result<()> {
@@ -260,6 +365,47 @@ mod tests {
         assert_eq!(operations.len(), 2);
         assert_eq!(operations[0].revision, 2);
         assert_eq!(operations[1].revision, 3);
+    }
+
+    #[tokio::test]
+    async fn failed_publication_restores_files_without_advancing_revision() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path().to_path_buf());
+        store.init().await.unwrap();
+        let _guard = store.lock_writes().await.unwrap();
+        let project = store.create_project(&DemoRequest::default(), TICKS_PER_SECOND).await.unwrap();
+        let (project, _) = store.record(project, Actor::System, "test.seed", "test", serde_json::json!({})).await.unwrap();
+        let dir = store.project_dir(project.id);
+        let native = dir.join("timeline.fcproj");
+        let staged = dir.join("staged.fcproj");
+        let export = dir.join("final.mp4");
+        fs::write(&native, b"before").await.unwrap();
+        fs::write(&staged, b"after").await.unwrap();
+        fs::write(&export, b"before media").await.unwrap();
+        let id = project.id;
+        let log = fs::read(store.operations_file(id)).await.unwrap();
+        let result = store.record_with_replacements(project, Actor::Human, "test", "test".into(), serde_json::json!({}), &[
+            (staged, native.clone()), (dir.join("no-staged-file"), export.clone()),
+        ]).await;
+        assert!(result.is_err());
+        assert_eq!(fs::read(native).await.unwrap(), b"before");
+        assert_eq!(fs::read(export).await.unwrap(), b"before media");
+        assert_eq!(store.project(id).await.unwrap().revision, 2);
+        assert_eq!(fs::read(store.operations_file(id)).await.unwrap(), log);
+        assert!(!store.history_dir(id, 3).exists());
+    }
+
+    #[tokio::test]
+    async fn interrupted_replacement_blocks_access_until_recovered() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path().to_path_buf());
+        store.init().await.unwrap();
+        let project = store.create_project(&DemoRequest::default(), TICKS_PER_SECOND).await.unwrap();
+        let history = store.history_dir(project.id, 2);
+        fs::create_dir_all(&history).await.unwrap();
+        fs::write(history.join(".edit-pending"), b"").await.unwrap();
+        let error = store.project(project.id).await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<StateError>(), Some(StateError::EditRecoveryRequired { revision: 2, .. })));
     }
 
     #[cfg(unix)]

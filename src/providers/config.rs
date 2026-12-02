@@ -17,6 +17,8 @@ pub enum Protocol {
     #[serde(rename = "azure-openai")]
     AzureOpenAi,
     VertexGemini,
+    #[serde(rename = "opencode-go-decision")]
+    OpenCodeGoDecision,
     Ollama,
     BedrockConverse,
 }
@@ -137,6 +139,7 @@ impl ProviderConfig {
             Protocol::AnthropicMessages => "https://api.anthropic.com",
             Protocol::GeminiGenerateContent => "https://generativelanguage.googleapis.com/v1beta",
             Protocol::VertexGemini => "",
+            Protocol::OpenCodeGoDecision => "https://opencode.ai/inference/go/systemone/v1",
             Protocol::Ollama => "http://127.0.0.1:11434",
             Protocol::BedrockConverse => "",
         }).trim_end_matches('/')
@@ -149,6 +152,7 @@ impl ProviderConfig {
             Protocol::OpenAiCompatible | Protocol::AzureOpenAi => ProviderCapabilities { tool_calling: true, structured_output: true, vision: true, audio_input: false, native_streaming, prompt_caching: false, reasoning: true, usage_reporting: true },
             Protocol::AnthropicMessages => ProviderCapabilities { tool_calling: true, structured_output: false, vision: true, audio_input: false, native_streaming, prompt_caching: true, reasoning: true, usage_reporting: true },
             Protocol::GeminiGenerateContent | Protocol::VertexGemini => ProviderCapabilities { tool_calling: true, structured_output: true, vision: true, audio_input: false, native_streaming, prompt_caching: false, reasoning: true, usage_reporting: true },
+            Protocol::OpenCodeGoDecision => ProviderCapabilities { tool_calling: false, structured_output: false, vision: true, audio_input: false, native_streaming, prompt_caching: false, reasoning: false, usage_reporting: true },
             Protocol::Ollama => ProviderCapabilities { tool_calling: true, structured_output: true, vision: true, audio_input: false, native_streaming, prompt_caching: false, reasoning: true, usage_reporting: true },
             Protocol::BedrockConverse => ProviderCapabilities { tool_calling: false, structured_output: false, vision: false, audio_input: false, native_streaming, prompt_caching: false, reasoning: false, usage_reporting: true },
         };
@@ -199,6 +203,10 @@ impl ProvidersFile {
 
 pub fn default_catalog() -> ProvidersFile {
     let mut providers = Vec::new();
+    let mut go = ProviderConfig::new("opencode-go", Protocol::OpenCodeGoDecision,
+        "https://opencode.ai/inference/go/systemone/v1", "OPENCODE_GO_API_KEY");
+    go.default_model = Some("gemini-decision-1".into());
+    providers.push(go);
     for (id, url, env) in [
         ("openai", "https://api.openai.com/v1", "OPENAI_API_KEY"),
         ("azure-openai", "", "AZURE_OPENAI_API_KEY"),

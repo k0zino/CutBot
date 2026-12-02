@@ -2,7 +2,7 @@ use std::{future::Future, sync::Arc, time::Duration};
 
 use axum::{
     body::Body,
-    extract::{DefaultBodyLimit, Path, Query, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{header, HeaderMap, HeaderValue, Request, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -15,11 +15,12 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use uuid::Uuid;
 
-use cutbot_harness::providers::{ModelRequest, RunBudget};
+use cutbot_harness::{edit_ops::{EditBatch, MAX_BATCH_BYTES}, providers::{ModelRequest, RunBudget}};
 use crate::{
     adapters::{filmcraft_live::{LiveError, TransportRequest}, photocraft, whisper}, app::AppState,
     covers::{self, CoverError}, domain::{Actor, AudioKind, Bootstrap, DemoRequest, MarkerRequest, ProjectTarget, StateError},
-    handoffs, prompts::{self, PromptError}, subtitles::{self, SubtitleError},
+    edits::{self, EditError}, handoffs, prompts::{self, PromptError}, rough_cut::{self, RoughCutError},
+    subtitles::{self, SubtitleError},
 };
 
 #[derive(Clone, Copy)]
@@ -42,9 +43,16 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/api/model/generate", post(generate_model))
         .route("/api/bootstrap", get(bootstrap))
         .route("/api/project/demo", post(generate_demo))
+        .route("/api/rough-cuts", post(plan_rough_cut).layer(DefaultBodyLimit::max(rough_cut::MAX_UPLOAD + 1024 * 1024)))
+        .route("/api/rough-cuts/{id}", get(get_rough_cut))
+        .route("/api/rough-cuts/{id}/samples/{source}/{frame}", get(rough_cut_sample))
+        .route("/api/rough-cuts/{id}/proposal", post(submit_rough_cut).layer(DefaultBodyLimit::max(4096)))
+        .route("/api/rough-cuts/{id}/apply", post(apply_rough_cut).layer(DefaultBodyLimit::max(4096)))
         .route("/api/motion/plan", get(motion_plan))
         .route("/api/projects/{project_id}/revision", get(project_revision))
         .route("/api/projects/{project_id}/inspect/{engine}", get(inspect_workspace))
+        .route("/api/projects/{project_id}/edit-ops", get(edit_context).post(apply_edit_ops)
+            .layer(DefaultBodyLimit::max(MAX_BATCH_BYTES)))
         .route("/api/projects/{project_id}/effectcraft/title", post(edit_title))
         .route("/api/projects/{project_id}/sync/effectcraft", post(sync_effectcraft))
         .route("/api/projects/{project_id}/marker", post(add_marker))
@@ -143,6 +151,49 @@ async fn generate_model(
     Json(request): Json<GenerateRequest>,
 ) -> Result<impl IntoResponse, AppError> {
     Ok(Json(state.generate_model(request.provider.as_deref(), request.task.as_deref(), request.request, request.budget).await?))
+}
+
+async fn plan_rough_cut(
+    State(state): State<Arc<AppState>>, form: Multipart,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(rough_cut::plan(&state, form).await?)))
+}
+
+async fn get_rough_cut(
+    State(state): State<Arc<AppState>>, Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(rough_cut::get(&state, id).await?)))
+}
+
+async fn rough_cut_sample(
+    State(state): State<Arc<AppState>>, Path((id, source, frame)): Path<(Uuid, usize, i64)>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")],
+        rough_cut::sample(&state, id, source, frame).await?))
+}
+
+async fn submit_rough_cut(
+    State(state): State<Arc<AppState>>, Path(id): Path<Uuid>, Json(proposal): Json<rough_cut::Proposal>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(rough_cut::submit(&state, id, proposal).await?)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmRoughCut {
+    expected_revision: u64,
+    #[serde(default)]
+    confirmed: bool,
+}
+
+async fn apply_rough_cut(
+    State(state): State<Arc<AppState>>, Extension(writes): Extension<Arc<Semaphore>>,
+    Path(id): Path<Uuid>, Json(request): Json<ConfirmRoughCut>,
+) -> Result<impl IntoResponse, AppError> {
+    let project = complete_write(writes, async move {
+        rough_cut::apply(&state, id, request.expected_revision, request.confirmed).await
+    }).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(project)))
 }
 
 #[derive(Deserialize)]
@@ -299,6 +350,34 @@ async fn add_marker(
     let target = ProjectTarget { project_id, expected_revision: request.expected_revision };
     let marker = MarkerRequest { name: request.name, comment: request.comment, ticks: request.ticks };
     Ok(Json(complete_write(writes, async move { state.add_marker_as(target, Actor::Human, marker).await }).await?))
+}
+
+async fn edit_context(
+    State(state): State<Arc<AppState>>, Path(project_id): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    let context = edits::context(&state.config, &state.store, project_id).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(context)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyEdits {
+    batch: EditBatch,
+    #[serde(default)]
+    confirm_native_closed: bool,
+}
+
+async fn apply_edit_ops(
+    State(state): State<Arc<AppState>>, Extension(writes): Extension<Arc<Semaphore>>,
+    Path(project_id): Path<Uuid>, Json(request): Json<ApplyEdits>,
+) -> Result<impl IntoResponse, AppError> {
+    if request.batch.project_id != project_id {
+        return Err(EditError::Invalid("EditBatch project_id must match the requested project".into()).into());
+    }
+    let receipt = complete_write(writes, async move {
+        edits::apply(&state.config, &state.store, request.batch, Actor::Human, request.confirm_native_closed).await
+    }).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(receipt)))
 }
 
 async fn open_native(
@@ -566,6 +645,31 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
                 _ => None,
             };
             return Self { status, message, code: Some(state.code()), current_revision };
+        }
+        if let Some(edit) = error.downcast_ref::<EditError>() {
+            let (status, code) = match edit {
+                EditError::Invalid(_) => (StatusCode::BAD_REQUEST, "edit_ops_invalid"),
+                EditError::ConfirmNativeClosed => (StatusCode::CONFLICT, "edit_confirmation_required"),
+                EditError::NoAdapter => (StatusCode::UNPROCESSABLE_ENTITY, "edit_adapter_unavailable"),
+                EditError::NativeChanged(_) => (StatusCode::CONFLICT, "edit_native_conflict"),
+                EditError::KeyConflict => (StatusCode::CONFLICT, "edit_key_conflict"),
+                EditError::Timeout => (StatusCode::GATEWAY_TIMEOUT, "edit_timeout"),
+            };
+            return Self { status, message, code: Some(code), current_revision: None };
+        }
+        if let Some(rough_cut) = error.downcast_ref::<RoughCutError>() {
+            let (status, code) = match rough_cut {
+                RoughCutError::Input(_) => (StatusCode::BAD_REQUEST, "rough_cut_input"),
+                RoughCutError::Capability => (StatusCode::BAD_REQUEST, "rough_cut_capability"),
+                RoughCutError::InvalidPlan => (StatusCode::UNPROCESSABLE_ENTITY, "rough_cut_invalid_plan"),
+                RoughCutError::Missing => (StatusCode::NOT_FOUND, "rough_cut_missing"),
+                RoughCutError::Confirmation => (StatusCode::CONFLICT, "rough_cut_confirmation_required"),
+                RoughCutError::AlreadyPlanned => (StatusCode::CONFLICT, "rough_cut_already_planned"),
+                RoughCutError::SourceChanged => (StatusCode::CONFLICT, "rough_cut_source_changed"),
+                RoughCutError::Render => (StatusCode::BAD_GATEWAY, "rough_cut_render_failed"),
+                RoughCutError::Provider(_) => (StatusCode::BAD_GATEWAY, "rough_cut_provider_failed"),
+            };
+            return Self { status, message, code: Some(code), current_revision: None };
         }
         if let Some(prompt) = error.downcast_ref::<PromptError>() {
             let (status, code, current_revision) = match prompt {

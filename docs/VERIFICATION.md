@@ -15,6 +15,7 @@ python3 scripts/verify-mcp.py
 python3 scripts/verify-projects.py
 python3 scripts/verify-demo.py --cutecube
 cargo build --locked
+python3 scripts/verify-edit-ops.py
 python3 scripts/verify-covers.py
 python3 scripts/verify-motion.py --cutecube
 python3 scripts/verify-filmcraft-live.py
@@ -33,6 +34,21 @@ python3 scripts/verify-subtitles.py
 - 全量脚本输出 `pass: true`。
 
 脚本可重复运行，生成与写入测试均用 `.cache/` 下的隔离目录，不覆盖正式 Demo 或用户工程。原生 MCP 检查可只读使用现有工程。
+
+## EditOp v1 · FilmCraft
+
+- Linux x64 用官方 FilmCraft CLI 0.20.1 跑通 `verify-edit-ops.py`：在 24 fps 样片上加标记、裁短视频片段 12 帧，再将它在 2.5 秒处切开。另在同一批次切开未关联的配乐。原来与视频关联的音频保持完整；读回两段 ID、时间线位置及连续的素材范围。切开前后工程名称和总时长不变，重渲染的 MP4 通过编码、音轨和帧数检查。
+- 同一批次跨 CLI / HTTP 重试只返回原回执。过期 revision、错误序列或片段边界、片段端点或非整帧切点、重复键换内容均被拒绝。素材缺失导致渲染失败时，原件、媒体、工程清单和日志保持不变。
+- 同一 24 fps 样片通过本机 HTTP 从关联视频片段的开头裁掉 6 帧。回读确认时间线起点和素材入点各推进 6 帧，片段结束点、相邻片段、关联音频和序列总时长保持原值。新导出的 MP4 通过帧数、编码和音轨检查。CLI 使用同一批次重试返回原回执。
+- `cargo check`、58 项 Rust 测试、三档样片的 `verify-demo.py` 和 `verify-projects.py` 均通过。EditOp 未做 Windows / macOS 实机验收。
+
+## AI 粗剪联调
+
+- Linux x64 使用 FilmCraft CLI 0.20.1 和真实 OpenCode Go 的 `gemini-decision-1`，上传三段带音频的红、绿、蓝 MP4。模型根据九张样帧选中素材 3 → 1。确认后回读 FilmCraft，两个选段及其关联音轨吻合。导出的 960 × 540 H.264/AAC MP4 为 30 fps、92 帧，并从实际成片抽帧确认先蓝后红。
+- `python3 scripts/verify-rough-cut.py` 使用本机合约端点核对 Decision 请求、样帧、确认门槛、revision 冲突、源文件变化与幂等重试，也检查外部 Agent 提交入口。真实账户复测使用 `python3 scripts/verify-rough-cut.py --opencode-go`，需要预先配置 `OPENCODE_GO_API_KEY`，会显式发起一次模型调用。
+- Chromium 使用同一个本机合约端点通过上传、审核选段缩略图、确认导出和协作记录界面。全静音素材也生成了通过媒体验收的 MP4。
+- 同一组三段合成素材，用 OpenCode CLI 调用 `deepseek-v4.1-flash`，把九张 JPEG 样帧作为附件。模型返回素材 3 → 1，两段各取第 30 至 59 帧。方案走 CutBot 的外部 Agent 入口提交，原生工程回读、两条伴音片段和 60 帧 MP4 均通过检查。
+- 抽帧检查用一条三秒、30 fps 的蓝色视频，在第 30 至 34 帧加入红色。CutBot 取第 15、45、75 帧，三张样图全蓝。该检查未调用模型，复现了固定抽帧会漏掉短暂画面。
 
 ## Windows x64 与编辑器交接
 
@@ -166,5 +182,5 @@ content-length: 1024
 - 已在 Linux 自动化环境操作真实桌面窗口；未验收其他平台的窗口管理、系统音频与原生安装套件；
 - 未做 CLI 与 GUI 同时写同一项目的并发测试，因为当前明确不支持这种用法；
 - 未测试所有 CuteCube 付费模板、所有 EffectCraft 效果和真实摄影素材；
-- 已接入 Provider API 但未将模型输出用于自动剪辑，因而没有 AI 成片质量或 token 效益基准；
+- 粗剪质量待用真实素材验收，包括短暂高光、对白切点、镜头选择和节奏。长素材和 token 效益也待验证；
 - 未进行响度听感、跨平台安装包和长期渲染压力测试。

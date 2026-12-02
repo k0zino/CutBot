@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use reqwest::{header::{HeaderName, HeaderValue}, StatusCode};
 use serde_json::{Map, Value};
 
-use super::{anthropic, config::{Protocol, ProviderConfig}, error::ProviderError, gemini, ollama, openai, secrets::{redact, Secret}, types::{ContentBlock, ModelRequest, ModelResponse}, ModelProvider, ProviderCapabilities};
+use super::{anthropic, config::{Protocol, ProviderConfig}, error::ProviderError, gemini, ollama, openai, opencode_go, secrets::{redact, Secret}, types::{ContentBlock, ModelRequest, ModelResponse}, ModelProvider, ProviderCapabilities};
 
 pub struct HttpProvider {
     config: ProviderConfig,
@@ -56,6 +56,7 @@ pub enum ResponseParser {
     OpenAiChat,
     Anthropic,
     Gemini,
+    OpenCodeGoDecision,
     Ollama,
 }
 
@@ -101,6 +102,7 @@ impl ModelProvider for HttpProvider {
             Protocol::OpenAiResponses | Protocol::OpenAiCompatible | Protocol::AzureOpenAi => openai::build(&self.config, request, model, &auth)?,
             Protocol::AnthropicMessages => anthropic::build(&self.config, request, model, &auth)?,
             Protocol::GeminiGenerateContent | Protocol::VertexGemini => gemini::build(&self.config, request, model, &auth)?,
+            Protocol::OpenCodeGoDecision => opencode_go::build(&self.config, request, model, &auth)?,
             Protocol::Ollama => ollama::build(&self.config, request, model, &auth)?,
             Protocol::BedrockConverse => return Err(ProviderError::Configuration("Bedrock is not an HTTP adapter".into())),
         };
@@ -130,12 +132,16 @@ impl ModelProvider for HttpProvider {
         let value: Value = serde_json::from_str(&body)
             .map_err(|error| ProviderError::Decode(redact(format!("{error}; body={body}"), &secret_refs(&auth))))?;
         let (text, tool_calls, usage, finish_reason) = match spec.parser {
-            ResponseParser::OpenAiResponses => openai::parse_responses(&value)?,
-            ResponseParser::OpenAiChat => openai::parse_chat(&value)?,
-            ResponseParser::Anthropic => anthropic::parse(&value)?,
-            ResponseParser::Gemini => gemini::parse(&value)?,
-            ResponseParser::Ollama => ollama::parse(&value)?,
-        };
+            ResponseParser::OpenAiResponses => openai::parse_responses(&value),
+            ResponseParser::OpenAiChat => openai::parse_chat(&value),
+            ResponseParser::Anthropic => anthropic::parse(&value),
+            ResponseParser::Gemini => gemini::parse(&value),
+            ResponseParser::OpenCodeGoDecision => opencode_go::parse(&value),
+            ResponseParser::Ollama => ollama::parse(&value),
+        }.map_err(|error| match error {
+            ProviderError::Decode(message) => ProviderError::Decode(redact(message, &secret_refs(&auth))),
+            other => other,
+        })?;
         Ok(ModelResponse {
             provider: self.config.id.clone(), model: model.into(), text, tool_calls,
             usage, finish_reason, request_id,

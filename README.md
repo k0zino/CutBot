@@ -19,7 +19,7 @@
 - 用户音频上传、音乐/音效分类、标签、搜索、试听和删除；
 - `project.json + operations.jsonl` 项目清单与 revision 操作日志；标记、渲染和回同步绑定工程 ID 与预期 revision；
 - EffectCraft 人工修改后的重渲回同步，旧媒体进入 `history/revision-*`；
-- FilmCraft 审阅标记写入；
+- FilmCraft 审阅标记写入；[EditOp v1](docs/EDIT_OPS.md) 支持成批加标记、裁短片段头尾和按帧切开，读回验收后提交；
 - Electron 桌面端与浏览器共用无框架工作台，监视器、时间线和协作记录同屏；桌面端可镜像 FilmCraft 活动会话的原生 Program 面板；
 - 本机字幕审阅：本地 Whisper 转写、点听并修正文稿和时间、保留原始听写、导出 SRT；不写剪辑工程；
 - 已登记工程可从导出 MP4 取帧，在 PhotoCraft 修改独立图层，再回 CutBot 导出并检查 PNG；
@@ -31,7 +31,7 @@
 - 多 Provider 模型接入：OpenAI、Anthropic、Gemini、Azure、Vertex、OpenAI-compatible、Ollama，以及可选 Bedrock；
 - Provider 能力协商、任务路由、并发/重试/预算、密钥引用、HTTP/CLI/Web 调用与 Mock 合约测试。
 
-**当前工程生成器仍是规则编译器。** Provider 层已能显式调用模型，但尚未把模型输出接入自动剪辑决策，因此不伪装成已经完成 AI 自动成片。详见 [Provider 文档](docs/PROVIDERS.md)。
+「新建样片」使用规则预设。「AI 粗剪」是短视频试用功能，模型根据每段视频的少量截图给出选段方案。确认后会生成可编辑的 FilmCraft 工程和 MP4。合成样片已跑通这条流程，真实素材的剪辑质量待验收。 [CutBot 怎么让 AI 剪视频](docs/AI_EDITING.md)
 
 ## 快速开始
 
@@ -159,6 +159,10 @@ cargo run -- demo --preset minecraft-fast --title CUTBOT --cutecube
 # 变量取自 demo 输出或 GET /api/bootstrap 中目标工程的 id、revision
 cargo run -- sync --project-id "$PROJECT_ID" --expected-revision "$REVISION"
 
+# 读取 EditOp 目标；准备好批次并保存关闭 FilmCraft 原件后再执行
+cargo run -- edit-context "$PROJECT_ID"
+cargo run -- apply-edit-ops batch.json --confirm-native-closed
+
 # 搜索 CuteCube 模板
 cargo run -- animations '物品'
 
@@ -182,7 +186,7 @@ final.mp4
 effectcraft-commands.json    可复现的生成命令
 filmcraft-commands.jsonl
 filmcraft-gain.jsonl
-history/revision-*/          回同步前的媒体版本
+history/revision-*/          修改前的原生文件及媒体备份
 covers/<id>/                 可选 .pcraft、取帧记录及各版 PNG
 ```
 
@@ -212,7 +216,8 @@ python3 scripts/verify-providers.py
 python3 scripts/verify-mcp.py
 python3 scripts/verify-projects.py
 python3 scripts/verify-demo.py --cutecube
-# 先 cargo build --locked，再验收 XML、AEP、透明 MOV 与 MP4
+# 先 cargo build --locked，再验收 EditOp 与各格式交付
+python3 scripts/verify-edit-ops.py
 python3 scripts/verify-handoffs.py
 # 先 cargo build；FilmCraft bridge 验收需要原生桌面环境
 python3 scripts/verify-filmcraft-live.py
@@ -238,6 +243,8 @@ python3 scripts/verify-subtitles.py
 
 - [项目架构与原理总览](docs/OVERVIEW.md)
 - [架构与项目边界](docs/ARCHITECTURE.md)
+- [CutBot 怎么让 AI 剪视频](docs/AI_EDITING.md)
+- [EditOp v1 格式与 FilmCraft 用法](docs/EDIT_OPS.md)
 - [本机字幕审阅、Whisper 配置与导出](docs/SUBTITLES.md)
 - [模型 Provider 接入](docs/PROVIDERS.md)
 - [外部 Agent / Codex MCP 接入](docs/MCP.md)
@@ -246,8 +253,8 @@ python3 scripts/verify-subtitles.py
 
 ## 当前边界
 
-- 直接 Provider 已支持显式模型调用，外部 Agent 已支持 stdio MCP 检查与有限写入；两者尚未接入统一的自动 `EditOps` 规划执行。
-- 首版 ASR 只做独立字幕审阅和 SRT，不做词级对齐、说话人分离或自动写入工程；语义检索、自动粗剪和模型 QA 尚未实现。
+- 直接 Provider 和外部 Agent 可为新工程安排素材顺序与选段。对已有工程，`EditOps` 仍用已确认的人工批次。
+- 首版 ASR 支持独立字幕审阅和 SRT。词级对齐、说话人分离、字幕写入工程、语义检索及模型 QA 待接入。
 - 当前 Provider 使用非流式生成；Bedrock 初版仅开放文本 Converse，Vertex 的短期 OAuth token 由部署环境提供；
 - 风格预设目前驱动画布、时长、标题、动效与音频增益，还不是完整剪辑决策语言；
 - 音频库尚未实现响度、BPM、波形、版权信息和向量检索；

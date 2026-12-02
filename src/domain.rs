@@ -149,6 +149,8 @@ pub enum StateError {
     NativeConflict,
     #[error("CutBot data directory is busy; another operation holds the project lock")]
     Busy,
+    #[error("project {project_id} has an incomplete EditOp commit for R{revision}; recover the revision backup before editing")]
+    EditRecoveryRequired { project_id: Uuid, revision: u64 },
     #[error("audio is used by project {project_id} ({name})")]
     AudioInUse { project_id: Uuid, name: String },
 }
@@ -161,6 +163,7 @@ impl StateError {
             Self::RevisionConflict { .. } => "revision_conflict",
             Self::NativeConflict => "native_conflict",
             Self::Busy => "data_busy",
+            Self::EditRecoveryRequired { .. } => "edit_recovery_required",
             Self::AudioInUse { .. } => "audio_in_use",
         }
     }
@@ -177,7 +180,7 @@ impl ProjectManifest {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Actor {
     Human,

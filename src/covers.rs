@@ -90,7 +90,11 @@ pub async fn create(state: &AppState, project_id: Uuid, request: Create) -> anyh
     if !state.config.photocraft.health.available { return Err(CoverError::Engine(Failure::Unavailable).into()); }
     let video = &project.artifact("preview_video").ok_or(CoverError::Engine(Failure::Video))?.path;
     let export_revision = state.store.operations(project_id).await?.into_iter().rev()
-        .find(|op| op.revision <= project.revision && matches!(op.kind.as_str(), "project.compile" | "timeline.render" | "effectcraft.sync" | "effectcraft.title.edit"))
+        .find(|op| op.revision <= project.revision && (
+            matches!(op.kind.as_str(), "project.compile" | "timeline.render" | "effectcraft.sync" | "effectcraft.title.edit")
+            || op.kind == crate::rough_cut::KIND
+            || (op.kind == crate::edits::BATCH_KIND && op.payload["receipt"]["media_refreshed"] == true)
+        ))
         .ok_or(CoverError::Engine(Failure::Video))?.revision;
     let root = cover_root(&state.store, project_id);
     fs::create_dir_all(&root).await.map_err(|_| CoverError::Storage)?;

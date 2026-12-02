@@ -4,12 +4,14 @@ mod app;
 mod config;
 mod covers;
 mod domain;
+mod edits;
 mod engines;
 mod handoffs;
 mod mcp;
 mod motion;
 mod presets;
 mod prompts;
+mod rough_cut;
 mod store;
 mod subtitles;
 mod time;
@@ -18,9 +20,9 @@ use std::{io::Write, sync::Arc};
 
 use app::AppState;
 use axum::http::HeaderValue;
-use tokio::{io::{AsyncBufReadExt, BufReader}, net::TcpListener, sync::Semaphore};
+use tokio::{io::{AsyncBufReadExt, AsyncReadExt, BufReader}, net::TcpListener, sync::Semaphore};
 use config::Config;
-use cutbot_harness::providers;
+use cutbot_harness::{edit_ops::{EditBatch, MAX_BATCH_BYTES}, providers};
 use domain::{Actor, DemoRequest, ProjectTarget};
 
 #[tokio::main]
@@ -109,12 +111,35 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if command == "edit-context" {
+        let [project_id] = &args[1..] else { anyhow::bail!("usage: cutbot-harness edit-context PROJECT_ID"); };
+        let store = store::Store::new(config.data_dir.clone());
+        store.init().await?;
+        let context = edits::context(&config, &store, uuid::Uuid::parse_str(project_id)?).await?;
+        println!("{}", serde_json::to_string_pretty(&context)?);
+        return Ok(());
+    }
+
+    if command == "apply-edit-ops" {
+        let [path, flag] = &args[1..] else { anyhow::bail!("usage: cutbot-harness apply-edit-ops BATCH.json --confirm-native-closed"); };
+        if flag != "--confirm-native-closed" { return Err(edits::EditError::ConfirmNativeClosed.into()); }
+        let mut bytes = Vec::new();
+        tokio::fs::File::open(path).await?.take((MAX_BATCH_BYTES + 1) as u64).read_to_end(&mut bytes).await?;
+        anyhow::ensure!(bytes.len() <= MAX_BATCH_BYTES, "EditBatch is larger than {MAX_BATCH_BYTES} bytes");
+        let batch: EditBatch = serde_json::from_slice(&bytes)?;
+        let store = store::Store::new(config.data_dir.clone());
+        store.init().await?;
+        let receipt = edits::apply(&config, &store, batch, Actor::Human, true).await?;
+        println!("{}", serde_json::to_string_pretty(&receipt)?);
+        return Ok(());
+    }
+
     if command == "serve-desktop" {
         return serve_desktop(config).await;
     }
 
     if command != "serve" {
-        anyhow::bail!("usage: cutbot-harness [serve [--port 8787] | mcp | demo [--preset ID] [--cutecube] | sync --project-id ID --expected-revision REV | animations [QUERY] | providers | provider-check ID | model PROVIDER MODEL PROMPT | doctor]");
+        anyhow::bail!("usage: cutbot-harness [serve [--port 8787] | mcp | demo [--preset ID] [--cutecube] | sync --project-id ID --expected-revision REV | edit-context PROJECT_ID | apply-edit-ops BATCH.json --confirm-native-closed | animations [QUERY] | providers | provider-check ID | model PROVIDER MODEL PROMPT | doctor]");
     }
     let port = args.windows(2).find(|pair| pair[0] == "--port").map(|pair| &pair[1])
         .and_then(|port| port.parse::<u16>().ok())

@@ -49,32 +49,9 @@ TICKS_PER_SECOND = 254_016_000_000
 
 剪辑位置、时长和标记在核心使用整数 ticks；浮点秒只用于 UI 或原生引擎的输入边界。`src/time.rs` 用 `RationalRate { num, den }` 和 `i128` 中间值换算帧、ticks 和毫秒，检查负数、无效帧率和 `i64` 结果范围。预设时长和动效槽位要求精确对齐；封面沿用向下取整的帧起点，片尾取最后一帧；字幕草稿向下取整音轨末尾，保存及 SRT 导出要求毫秒对齐。
 
-后续模型不应输出脚本，而应输出有版本条件的操作：
+[EditOp v1](EDIT_OPS.md) 用 `EditBatch` 携带工程 ID、基线 revision、序列 ID、幂等键和操作列表。操作只描述预期改动，例如 `{"op":"add_marker","ticks":508032000000,"name":"Hook"}`。原生命令由适配器选择，actor 由调用入口确定。
 
-```json
-{
-  "project_id": "uuid",
-  "expected_revision": 17,
-  "idempotency_key": "intro-title-v3",
-  "actor": "ai",
-  "ops": [
-    {
-      "engine": "filmcraft",
-      "command": "markers.add",
-      "params": {"target": "program", "time": 508032000000, "name": " Hook"}
-    }
-  ]
-}
-```
-
-执行器负责：
-
-1. 校验项目 revision 与操作 Schema；
-2. 选择 headless CLI 或活动桌面 bridge；
-3. 原子执行或明确记录部分结果；
-4. 读取 `sequence.inspect` / `get_comp` 验证实际状态；
-5. 追加操作日志并生成新的 revision；
-6. 只把变更摘要和失败点反馈给模型。
+当前执行器检查版本并在 FilmCraft 临时副本上执行，读回序列、验收必要的媒体，再一次提交整批结果和新 revision。以后模型只能提议这种操作，不能输出执行脚本；模型接入和活动桌面 bridge 写入尚未开放。
 
 ## 4. 原生工程往返
 
@@ -213,7 +190,7 @@ Demo 使用原子替换 JSON 和追加 JSONL。一个数据目录写锁覆盖 We
 - SQLite/PostgreSQL：项目、revision、素材索引和任务状态；
 - 内容寻址 Artifact Store：分析、代理、预览、渲染缓存；
 - 持久任务队列：ASR、CuteCube、EffectCraft、FilmCraft 分离并发限制；
-- 当前显式 `project_id + expected_revision` 拒绝目标不明和过期写入；后续补充批处理和 `idempotency_key` 防止重复执行；
+- 当前显式 `project_id + expected_revision` 拒绝目标不明和过期写入；EditOp v1 另有批处理和 `idempotency_key` 防止重复执行，异常中断后的自动恢复待做；
 - 文件监视或 bridge 事件，把人的外部保存纳入 revision；
 - 所有引擎命令使用参数数组，不经过 shell 拼接；
 - 本地 API 只暴露已登记 Artifact，不提供任意路径读取；

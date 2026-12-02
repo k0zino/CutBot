@@ -479,7 +479,7 @@ Web / CLI
 - token 用量；
 - 显式 fallback。
 
-当前模型输出还没有自动进入剪辑执行内核。它先是一个可独立验证的模型接入层。
+模型可以为新工程提出粗剪方案，用户确认后由 FilmCraft 生成工程和 MP4。已验证的素材是合成短视频。把模型提议转成针对已有工程的 `EditOps` 批次仍是后续工作。 [CutBot 怎么让 AI 剪视频](AI_EDITING.md)
 
 ### 6.4 外部 Agent 调用
 
@@ -594,7 +594,7 @@ manifest.updated_at = now
 append(operation)
 ```
 
-现有标记、回同步和重渲染必须绑定 `project_id + expected_revision`，锁内校验；冲突时不调用原生引擎。新工程通过验收才更新默认指针，重渲 QA 失败会保留原产物。跨文件崩溃恢复、批处理与 `idempotency_key` 仍留给后续 `EditOp` 协议。
+现有标记、回同步和重渲染必须绑定 `project_id + expected_revision`，锁内校验；冲突时不调用原生编辑命令。新工程通过验收才更新默认指针，重渲 QA 失败会保留原产物。[EditOp v1](EDIT_OPS.md) 也绑定序列 ID，并为 FilmCraft 提供批次和 `idempotency_key`；未提交的中断批次会阻止后续写入，自动恢复尚未实现。
 
 ### 9.3 交替编辑
 
@@ -688,7 +688,7 @@ python3 scripts/verify-demo.py --cutecube
 
 - 模型输出自动转为 `EditOps` 并执行；
 - 字幕词级时间戳、说话人分离、镜头分段、语义检索；
-- 自动粗剪、局部修复、模型 QA；
+- 真实素材的自动粗剪验收、局部修复、模型 QA；
 - 真实 Provider 账户的全量 smoke test；
 - 流式生成；
 - Bedrock 工具调用 / 视觉；
@@ -771,22 +771,16 @@ cargo run -- model openai YOUR_MODEL_ID '你好'
 
 ## 15. 下一步
 
-优先级最高的不是继续堆 Provider，而是完成统一的执行协议：
+[EditOp v1](EDIT_OPS.md) 已能让操作者在 FilmCraft 执行批次、验证并记录 revision。下一步扩展受支持的编辑操作，再把模型与外部 Agent 的提议接进来：
 
 ```text
 模型 / 外部 Agent
       │
       ▼
-EditBatch {
-  project_id,
-  expected_revision,
-  idempotency_key,
-  actor,
-  ops[]
-}
+EditBatch {schema_version, project_id, expected_revision, sequence_id, idempotency_key, ops[]}
       │
       ▼
-CutBot 校验 → 原生执行 → 状态验证 → 预览/QA → revision
+明确确认，入口确定 actor → CutBot 校验 → 原生执行 → 状态验证 → 预览/QA → revision
 ```
 
-完成后，直接 API 和 Codex 两种模式就能共享同一套自动剪辑能力，而不是各自停留在“能调用模型”或“能检查工程”的阶段。
+模型提议和实际执行要分开。直接 API 和 Codex 两种模式应共享同一套执行与验收规则，不能把模型输出当成剪辑已完成。

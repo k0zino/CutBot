@@ -3,6 +3,7 @@ mod config;
 mod error;
 mod gemini;
 mod http;
+mod opencode_go;
 mod ollama;
 mod openai;
 mod registry;
@@ -17,6 +18,7 @@ mod bedrock;
 
 pub use config::{CapabilitiesOverride, Protocol, ProviderConfig, ProvidersFile, RouteConfig};
 pub use error::ProviderError;
+pub use opencode_go::supports_decision_vision;
 pub use registry::{ProviderRegistry, ProviderRouter, ProviderSession, ProviderStatus};
 pub use secrets::SecretRef;
 pub use types::{
