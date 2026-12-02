@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parent.parent
 BINARY = ROOT / 'target/debug' / ('cutbot-harness.exe' if os.name == 'nt' else 'cutbot-harness')
 BRIEF = '根据样帧颜色选材。先播放蓝色画面，再播放红色画面，完全省略绿色。两段均保留各自的中段。'
+SHORT_BRIEF = '找到蓝色视频里短暂出现的红色画面。'
 TICKS_PER_FRAME = 254_016_000_000 // 30
 
 
@@ -51,9 +52,9 @@ def fixtures(work):
     return result
 
 
-def begin(base, sources, provider):
+def begin(base, sources, provider, brief=BRIEF):
     args = ['curl', '-sS', '-w', '\n%{http_code}', '--max-time', '300',
-            '-F', 'name=CutBot 粗剪验收', '-F', f'brief={BRIEF}']
+            '-F', 'name=CutBot 粗剪验收', '-F', f'brief={brief}']
     if provider:
         args += ['-F', f'provider={provider}']
     for source in sources:
@@ -69,9 +70,9 @@ class DecisionFixture(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            self.check_request()
+            choice = self.check_request()
             body = json.dumps({
-                'answers': {'edit': {'type': 'choice', 'choice': 'cut_7'}},
+                'answers': {'edit': {'type': 'choice', 'choice': choice}},
                 'usage': {'input_tokens': 37, 'output_tokens': 2},
             }).encode()
             self.send_response(200)
@@ -90,15 +91,68 @@ class DecisionFixture(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         assert body['model'] == 'gemini-decision-1' and set(body) == {'model', 'state', 'questions'}
         images = [part for part in body['state'] if part['type'] == 'image_url']
-        assert len(images) == 9 and BRIEF in body['state'][0]['text']
+        jpegs = []
         for image in images:
             prefix, encoded = image['image_url']['url'].split(',', 1)
-            assert prefix == 'data:image/jpeg;base64' and base64.b64decode(encoded).startswith(b'\xff\xd8')
+            jpeg = base64.b64decode(encoded)
+            assert prefix == 'data:image/jpeg;base64' and jpeg.startswith(b'\xff\xd8')
+            jpegs.append(jpeg)
         question = body['questions']['edit']
-        assert question['type'] == 'choice' and '素材 3' in question['criteria']['cut_7']
+        assert question['type'] == 'choice'
+        if SHORT_BRIEF in body['state'][0]['text']:
+            assert len(jpegs) == 4 and '素材 1' in question['criteria']['cut_0']
+            description = next(part for part in body['state'] if '第 32 帧' in part.get('text', ''))
+            assert '第 30 帧起至第 35 帧前' in description['text']
+            assert jpeg_color(jpegs[1]) == 'red'
+            return 'cut_0'
+        assert len(jpegs) == 9 and BRIEF in body['state'][0]['text']
+        assert '素材 3' in question['criteria']['cut_7']
+        return 'cut_7'
 
     def log_message(self, *_args):
         pass
+
+
+def jpeg_color(jpeg):
+    pixel = subprocess.check_output([
+        os.environ.get('FFMPEG', 'ffmpeg'), '-nostdin', '-v', 'error', '-i', 'pipe:0',
+        '-vf', 'scale=1:1', '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-',
+    ], input=jpeg, timeout=15)
+    assert len(pixel) == 3
+    channel = pixel.index(max(pixel))
+    assert pixel[channel] > max(pixel[:channel] + pixel[channel + 1:]) + 70
+    return ['red', 'green', 'blue'][channel]
+
+
+def verify_short_shot(origin, work):
+    source = work / 'short-shot.mp4'
+    subprocess.run([
+        os.environ.get('FFMPEG', 'ffmpeg'), '-nostdin', '-loglevel', 'error',
+        '-f', 'lavfi', '-i', 'color=blue:size=480x270:rate=30:duration=3',
+        '-vf', "drawbox=x=0:y=0:w=iw:h=ih:c=red:t=fill:enable='between(n,30,34)'",
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(source),
+    ], check=True, timeout=25)
+    external = begin(origin, [source], '', SHORT_BRIEF)
+    assert external['status'] == 'awaiting_proposal'
+    item, = external['sources']
+    assert item['shots'] == [{'in_frame': 0, 'out_frame': 30}, {'in_frame': 30, 'out_frame': 35},
+                             {'in_frame': 35, 'out_frame': 90}]
+    assert item['sample_frames'] == [15, 32, 45, 75]
+    endpoint = f'/api/rough-cuts/{external["run_id"]}'
+    assert jpeg_color(request(origin, endpoint + '/samples/1/32', decode=False)) == 'red'
+    request(origin, endpoint + '/samples/1/34', status=404)
+    assert jpeg_color(request(origin, endpoint + '/frames/1/34', decode=False)) == 'red'
+    assert jpeg_color(request(origin, endpoint + '/frames/1/35', decode=False)) == 'blue'
+    for invalid in ['/frames/0/34', '/frames/2/34', '/frames/1/-1', '/frames/1/90']:
+        assert request(origin, endpoint + invalid, status=404)['code'] == 'rough_cut_missing'
+    imported = work / 'data' / 'rough-cut-plans' / external['run_id'] / 'source-1.mp4'
+    with imported.open('ab') as file:
+        file.write(b'changed')
+    assert request(origin, endpoint + '/frames/1/33', status=409)['code'] == 'rough_cut_source_changed'
+
+    model_run = begin(origin, [source], 'opencode-go', SHORT_BRIEF)
+    assert model_run['status'] == 'pending_confirmation'
+    assert model_run['sources'][0]['sample_frames'] == item['sample_frames']
 
 
 def confirm(base, run, work, *, live=False):
@@ -218,12 +272,16 @@ api_key = {{ env = "OPENCODE_GO_API_KEY" }}
                     assert DecisionFixture.calls == 1 and run['planner']['usage']['input_tokens'] == 37
                     assert [clip['source'] for clip in run['clips']] == [3, 1]
                 movie, project = confirm(origin, run, work, live=live)
+                if not live:
+                    verify_short_shot(origin, work)
+                    assert DecisionFixture.calls == 2
                 if output:
                     output.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(movie, output)
                 print(json.dumps({'pass': True, 'live': live, 'model': run['planner']['model'],
                                   'usage': run['planner']['usage'], 'sources': [clip['source'] for clip in run['clips']],
                                   'frames': run['duration_frames'], 'project_id': project['id'],
+                                  'short_shot_and_frame_review': not live,
                                   'export': str(output) if output else None}, indent=2))
             finally:
                 service.terminate()

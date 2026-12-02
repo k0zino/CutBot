@@ -93,11 +93,15 @@ default_model = "gemini-decision-1"
 api_key = { env = "OPENCODE_GO_API_KEY" }
 ```
 
-打开工作台的「AI 粗剪」，上传 1–4 个 MP4 或 MOV 并填写要求。当前支持每段最多 90 秒、视频从零起点开始的单视频轨文件，每个文件可有一条音轨。选择「OpenCode Go」再点击「生成剪辑方案」，CutBot 会把要求和已编号的本机 JPEG 样帧发到官方 Decision 接口。模型从合法候选中选择方案，例如单段选取或调换两段次序。该适配器接受 `gemini-decision-1` 和 `gpt-6-luna-decision`，真实账户验收使用前者。 [OpenCode Go Decision 接口](https://opencode.ai/docs/console/go/#decision-models)
+打开工作台的「AI 粗剪」，上传 1–4 个 MP4 或 MOV 并填写要求。当前支持每段最多 90 秒、视频从零起点开始的单视频轨文件，每个文件可有一条音轨。选择「OpenCode Go」再点击「生成剪辑方案」，CutBot 会把要求、JPEG 截图和画面位置发给 Decision 接口。每段最多八张，保留均匀抽样并优先补取未覆盖的短镜头。检测画面变化失败时沿用均匀抽样。模型从合法候选中选择方案，例如单段选取或调换两段次序。该适配器接受 `gemini-decision-1` 和 `gpt-6-luna-decision`，真实账户验收使用前者。 [OpenCode Go Decision 接口](https://opencode.ai/docs/console/go/#decision-models)
 
 检查方案预览，点击「确认并导出」后，FilmCraft 创建新工程，CutBot 回读片段与音轨并检查 H.264/AAC MP4。确认记录包含来源、基线 revision、所选帧范围和原生验收结果。方案进入待确认状态，关闭对话框后可以重新打开查看。
 
-同一流程也可交给外部 Agent。上传时选择「外部 Agent」，把显示的任务 ID 交给 Agent。它可以在本机读取 `GET /api/rough-cuts/{id}` 及 `GET /api/rough-cuts/{id}/samples/{source}/{frame}`，再用 `POST /api/rough-cuts/{id}/proposal` 提交正文 `{"expected_revision":1,"clips":[{"source":1,"in_frame":15,"out_frame":60}]}`。素材号从 1 开始，帧号按 30 fps 从 0 开始，结束帧为开区间。回到工作台「刷新方案」并确认导出。
+同一流程也可交给外部 Agent。上传时选择「外部 Agent」，把显示的任务 ID 交给 Agent。它可以在本机执行以下操作。
+
+- 读取 `GET /api/rough-cuts/{id}`，拿到估计镜头范围 `sources[].shots` 和预选截图的位置 `sample_frames`。旧任务或检测失败的素材可能省略 `shots`。
+- 用 `GET /api/rough-cuts/{id}/samples/{source}/{frame}` 打开预选截图。用 `GET /api/rough-cuts/{id}/frames/{source}/{frame}` 复看素材内任意一帧。本机取帧不发起模型调用。
+- 用 `POST /api/rough-cuts/{id}/proposal` 提交正文 `{"expected_revision":1,"clips":[{"source":1,"in_frame":15,"out_frame":60}]}`。素材号从 1 开始，帧号按 30 fps 从 0 开始，结束帧为开区间。回到工作台「刷新方案」并确认导出。
 
 ## 能力协商
 

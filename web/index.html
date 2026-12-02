@@ -366,7 +366,7 @@
       <div class="dialog-body stack">
         <label>工程名称<input name="name" id="roughCutName" maxlength="120" required></label>
         <label>视频素材<input type="file" name="clips" id="roughCutFiles" accept=".mp4,.mov" multiple required></label>
-        <p class="hint">最多 4 段 MP4 / MOV，每段不超过 90 秒。软件内调用仅发送剪辑要求和抽取的样帧。</p>
+        <p class="hint">最多 4 段 MP4 / MOV，每段不超过 90 秒。CutBot 会在画面明显变化的地方补取截图。软件内调用会发送剪辑要求、截图和画面位置。</p>
         <label>剪辑要求<textarea name="brief" id="roughCutBrief" maxlength="4000" rows="3" required placeholder="例如：用全景建立场景，然后切到人物特写。"></textarea></label>
         <div class="field-row">
           <label>规划方式<select name="provider" id="roughCutProvider"></select></label>

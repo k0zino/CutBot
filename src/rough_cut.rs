@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     adapters::{filmcraft_assembly::{self, Assembly, Movie, Placement}, media::ExportSpec,
-        rough_cut_media::{self, MAX_SECONDS, RATE}},
+        rough_cut_media::{self, MAX_SECONDS, RATE, Shot}},
     app::AppState,
     domain::{Actor, Artifact, NativeProjects, ProjectManifest, ProjectStatus, StateError},
     store::atomic_json,
@@ -106,6 +106,8 @@ struct Source {
     has_audio: bool,
     sha256: String,
     sample_frames: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shots: Vec<Shot>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,7 +199,7 @@ pub async fn plan(state: &AppState, mut form: Multipart) -> anyhow::Result<Run> 
                 sources.push(Source {
                     name, extension: ext.into(), sha256: format!("{:x}", hash.finalize()),
                     frames: info.frames, has_audio: info.has_audio,
-                    sample_frames: rough_cut_media::sample_frames(info.frames),
+                    sample_frames: Vec::new(), shots: Vec::new(),
                 });
                 continue;
             }
@@ -222,12 +224,15 @@ pub async fn plan(state: &AppState, mut form: Multipart) -> anyhow::Result<Run> 
     if sources.is_empty() {
         return Err(RoughCutError::Input("至少上传一个视频").into());
     }
-    for (index, source) in sources.iter().enumerate() {
+    for (index, source) in sources.iter_mut().enumerate() {
         let number = index + 1;
         let path = source_path(work.path(), number, &source.extension);
-        for &frame in &source.sample_frames {
-            let jpeg = rough_cut_media::thumbnail(&state.config, &path, frame).await
-                .map_err(|_| RoughCutError::Input("无法从其中一个视频抽取样帧"))?;
+        source.shots = rough_cut_media::detect_shots(&state.config, &path, source.frames)
+            .await.unwrap_or_default();
+        source.sample_frames = rough_cut_media::sample_frames(source.frames, &source.shots);
+        let images = rough_cut_media::thumbnails(&state.config, &path, &source.sample_frames, work.path()).await
+            .map_err(|_| RoughCutError::Input("无法从其中一个视频抽取样帧"))?;
+        for (&frame, jpeg) in source.sample_frames.iter().zip(images) {
             fs::write(sample_path(work.path(), number, frame), jpeg).await?;
         }
     }
@@ -274,9 +279,11 @@ async fn model_plan(state: &AppState, directory: &Path, evidence: Evidence, prov
         for &frame in &source.sample_frames {
             image_index += 1;
             let jpeg = fs::read(sample_path(directory, number, frame)).await?;
-            message.content.push(ContentBlock::Text {
-                text: format!("第 {image_index} 张图为素材 {number} 的第 {frame} 帧"),
-            });
+            let mut text = format!("第 {image_index} 张图为素材 {number} 的第 {frame} 帧");
+            if let Some(shot) = source.shots.iter().find(|shot| (shot.in_frame..shot.out_frame).contains(&frame)) {
+                text.push_str(&format!("，所在镜头估计为第 {} 帧起至第 {} 帧前", shot.in_frame, shot.out_frame));
+            }
+            message.content.push(ContentBlock::Text { text });
             message.content.push(ContentBlock::ImageBase64(MediaData {
                 media_type: "image/jpeg".into(), data: STANDARD.encode(jpeg),
             }));
@@ -486,6 +493,26 @@ pub async fn sample(state: &AppState, id: Uuid, source: usize, frame: i64) -> an
         return Err(RoughCutError::Missing.into());
     }
     Ok(fs::read(sample_path(&directory, source, frame)).await?)
+}
+
+pub async fn inspect_frame(state: &AppState, id: Uuid, source: usize, frame: i64) -> anyhow::Result<Vec<u8>> {
+    let directory = root(state).join(id.to_string());
+    let evidence = read_evidence(&directory, id).await?;
+    let item = source.checked_sub(1).and_then(|index| evidence.sources.get(index))
+        .filter(|item| (0..item.frames).contains(&frame)).ok_or(RoughCutError::Missing)?;
+    if item.sample_frames.contains(&frame) {
+        return Ok(fs::read(sample_path(&directory, source, frame)).await?);
+    }
+    let _guard = state.store.lock_rough_cut_plans().await?;
+    let ext = extension(&item.name).filter(|ext| *ext == item.extension)
+        .ok_or(RoughCutError::InvalidPlan)?;
+    let path = source_path(&directory, source, ext);
+    if verified_hash(&path).await.ok().as_deref() != Some(item.sha256.as_str()) {
+        return Err(RoughCutError::SourceChanged.into());
+    }
+    let mut images = rough_cut_media::thumbnails(&state.config, &path, &[frame], &directory).await
+        .map_err(|_| RoughCutError::Input("无法读取指定帧"))?;
+    images.pop().ok_or_else(|| RoughCutError::Input("无法读取指定帧").into())
 }
 
 fn check_revision(id: Uuid, expected: u64, current: u64) -> anyhow::Result<()> {

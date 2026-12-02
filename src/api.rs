@@ -46,6 +46,7 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/api/rough-cuts", post(plan_rough_cut).layer(DefaultBodyLimit::max(rough_cut::MAX_UPLOAD + 1024 * 1024)))
         .route("/api/rough-cuts/{id}", get(get_rough_cut))
         .route("/api/rough-cuts/{id}/samples/{source}/{frame}", get(rough_cut_sample))
+        .route("/api/rough-cuts/{id}/frames/{source}/{frame}", get(rough_cut_frame))
         .route("/api/rough-cuts/{id}/proposal", post(submit_rough_cut).layer(DefaultBodyLimit::max(4096)))
         .route("/api/rough-cuts/{id}/apply", post(apply_rough_cut).layer(DefaultBodyLimit::max(4096)))
         .route("/api/motion/plan", get(motion_plan))
@@ -170,6 +171,13 @@ async fn rough_cut_sample(
 ) -> Result<impl IntoResponse, AppError> {
     Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")],
         rough_cut::sample(&state, id, source, frame).await?))
+}
+
+async fn rough_cut_frame(
+    State(state): State<Arc<AppState>>, Path((id, source, frame)): Path<(Uuid, usize, i64)>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")],
+        rough_cut::inspect_frame(&state, id, source, frame).await?))
 }
 
 async fn submit_rough_cut(
