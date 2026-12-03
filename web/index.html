@@ -49,11 +49,11 @@
           <a data-page="studio" href="#studio"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg>剪辑</a>
           <a data-page="subtitles" href="#subtitles"><svg class="icon" aria-hidden="true"><use href="#i-subtitles"/></svg>字幕</a>
           <a data-page="library" href="#library"><svg class="icon" aria-hidden="true"><use href="#i-music"/></svg>音频库</a>
-          <a data-page="prompts" href="#prompts"><svg class="icon" aria-hidden="true"><use href="#i-text"/></svg>提示词</a>
+          <a data-page="prompts" href="#prompts"><svg class="icon" aria-hidden="true"><use href="#i-text"/></svg>技能库</a>
         </nav>
         <div class="header-end">
           <span id="connectionStatus" class="connection" role="status"><span id="connectionDot" class="dot" aria-hidden="true"></span><span id="connectionLabel">正在连接</span></span>
-          <button type="button" id="showRoughCut" class="button primary" data-lock aria-haspopup="dialog" aria-controls="roughCutDialog" disabled>AI 粗剪</button>
+          <button id="toggleAssistant" class="button primary" aria-expanded="false" aria-controls="assistantPanel" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4zM8 8h8M8 12h5"/></svg>AI 助手</button>
           <a data-page="settings" class="tool preferences-link" href="#settings" aria-label="偏好设置" title="偏好设置"><svg class="icon" aria-hidden="true"><use href="#i-preferences"/></svg></a>
         </div>
       </div>
@@ -79,7 +79,8 @@
             <h1 id="activeTitle">工作台</h1>
             <p id="projectDetails">正在读取本机工程…</p>
             <span class="technical" id="projectRevision" hidden></span>
-            <button id="toggleInspector" class="button compact text-button" aria-expanded="false" aria-controls="projectInspector">工程记录</button>
+            <button id="toggleInspector" class="button compact text-button" aria-expanded="false" aria-controls="projectInspector">协作与记录</button>
+            <button type="button" id="showRoughCut" class="button compact secondary" data-lock aria-haspopup="dialog" aria-controls="roughCutDialog" disabled>AI 粗剪</button>
             <a id="saveExport" class="button compact secondary" download="final.mp4" hidden><svg class="icon"><use href="#i-download"/></svg>保存 MP4</a>
           </header>
           <p id="studioStatus" class="notice" role="status" hidden></p>
@@ -91,20 +92,32 @@
           <div class="workspace" id="projectView" hidden>
             <section id="mediaBin" aria-labelledby="binTitle">
               <header class="surface-header">
-                <h2 id="binTitle">素材库 <span id="binCount"></span></h2>
+                <div class="bin-tabs" aria-label="素材" role="group">
+                  <button id="binTitle" aria-pressed="true" aria-controls="binContents">素材库 <span id="binCount"></span></button>
+                  <button id="showFinder" aria-pressed="false" aria-controls="footageFinder">找素材</button>
+                </div>
                 <button id="importMedia" class="button compact secondary" type="button" data-lock><svg class="icon"><use href="#i-plus"/></svg>导入素材</button>
                 <input type="file" id="binFiles" multiple hidden accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,.m4v,.webm,.mkv,.mp3,.wav,.flac,.m4a,.ogg,.aac,.opus">
               </header>
+              <p id="binStatus" class="notice" role="status" hidden></p>
+              <div id="binContents">
               <div class="bin-tools">
                 <label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="binSearch" type="search" placeholder="搜索素材" aria-label="搜索素材"></label>
                 <select id="binFilter" aria-label="筛选素材"><option value="">全部</option><option value="video">视频</option><option value="image">图片</option><option value="audio">音频</option></select>
               </div>
-              <p id="binStatus" class="notice" role="status" hidden></p>
               <button id="binEmpty" type="button" data-lock>
                 <svg class="icon"><use href="#i-upload"/></svg><strong>拖入或点击导入</strong><span>视频、图片、音频 · 可多选</span>
               </button>
               <div id="binGrid" class="bin-grid"></div>
               <footer id="binSelection" hidden><span></span><button class="button compact text-button" id="clearSelection" data-lock>取消选择</button></footer>
+              </div>
+              <section id="footageFinder" aria-label="按口播找素材" hidden>
+                <label class="stack">口播稿<textarea id="footageScript" rows="4" maxlength="8000" placeholder="粘贴口播稿，AI 会按顺序建议画面和搜索词。"></textarea></label>
+                <div class="assistant-row"><select id="finderModel" aria-label="配画面模型"></select><button id="planFootage" class="button compact primary">AI 配画面</button></div>
+                <p class="hint">使用助手的模型、对话和已选技能。搜索词可查本工程文件名，或复制到素材网站。暂不联网搜索或下载，请自行确认使用权。</p>
+                <p id="footageStatus" class="notice" role="status" hidden></p>
+                <div id="footagePlan"></div>
+              </section>
             </section>
             <section id="sourceViewer" class="viewer" aria-label="素材预览" hidden>
               <header class="surface-header"><h2 id="sourceTitle">素材预览</h2><button id="returnTimeline" type="button" class="button compact secondary">返回成片</button></header>
@@ -153,7 +166,8 @@
               <p id="nativeStatus" class="notice" role="status" hidden></p>
               <div id="blankTimeline" hidden>
                 <svg class="icon"><use href="#i-film"/></svg>
-                <p>从素材库选取视频，生成第一版时间线</p>
+                <p id="timelineHint"></p>
+                <button id="startScript" type="button" class="button secondary" hidden>从口播稿开始</button>
                 <button id="startCut" type="button" class="button secondary" data-lock>AI 粗剪</button>
               </div>
               <div id="filmDesk" class="desk-view">
@@ -179,7 +193,41 @@
               </div>
             </section>
 
+            <aside id="assistantPanel" aria-label="AI 剪辑助手" hidden>
+              <header class="surface-header"><h2>剪辑助手</h2><button id="hideAssistant" type="button" class="tool" aria-label="收起助手"><svg class="icon"><use href="#i-close"/></svg></button></header>
+              <div class="assistant-model">
+                <select id="assistantProvider" aria-label="对话模型"></select>
+                <button class="button compact text-button" id="editServices">管理</button>
+              </div>
+              <details id="assistantSettings">
+                <summary>发送哪些工程信息？</summary>
+                <div class="stack">
+                  <p class="hint">每次发送或请 AI 整理，会分享工程名称、要求、素材名和时长、上次粗剪选段、已选技能及最近 8 轮文字的节选。本机保留最近 80 轮。不会上传原视频。</p>
+                  <button id="clearAssistant" class="button compact text-button">清空本工程对话</button>
+                </div>
+              </details>
+              <div id="assistantTurns" role="log" aria-label="工程对话"></div>
+              <div class="assistant-bottom">
+                <p id="assistantStatus" class="notice" role="status" hidden></p>
+                <details id="assistantSkills" class="skill-picker"></details>
+                <form id="assistantForm">
+                  <textarea id="assistantInput" aria-label="给剪辑助手的消息" maxlength="8000" rows="3" placeholder="问个问题，或说说你想怎么剪…"></textarea>
+                  <div class="assistant-row">
+                    <label class="check-label" title="先点素材库中的图片或视频，只发送这一张缩略图"><input id="assistantImage" type="checkbox">附预览素材缩略图</label>
+                    <button id="assistantSend" type="submit" class="button compact primary" title="Ctrl / ⌘ + Enter 发送">发送</button>
+                  </div>
+                </form>
+                <div class="assistant-row assistant-actions">
+                  <button id="assistantSkill" class="button secondary" title="让 AI 根据对话和已执行的粗剪起草技能">总结技能</button>
+                  <button id="assistantBrief" class="button secondary" title="让 AI 整理要求，然后由你审阅">整理要求去粗剪</button>
+                </div>
+              </div>
+            </aside>
             <aside id="projectInspector" class="inspector" aria-label="协作与原生文件" hidden>
+              <div class="settings-row">
+                <button id="externalCut" class="button compact secondary" data-lock>交给 Codex</button>
+                <button id="openCodexSetup" class="button compact text-button">连接说明</button>
+              </div>
               <section class="activity-panel">
                 <header class="surface-header"><h2>协作记录</h2><button id="followChanges" type="button" class="button compact follow" role="switch" aria-checked="true" title="只读取当前工程已提交的改动，不调用模型">自动刷新<span class="switch-track" aria-hidden="true"></span></button></header>
                 <div class="activity-filters line-tabs" role="group" aria-label="筛选操作来源"><button type="button" data-actor="all" aria-pressed="true">全部</button><button type="button" data-actor="ai" aria-pressed="false">Agent</button><button type="button" data-actor="human" aria-pressed="false">人工</button></div>
@@ -264,20 +312,20 @@
 
         <section id="promptsPage" aria-label="提示词库" hidden>
           <header class="page-heading">
-            <h1>提示词库</h1>
-            <button type="button" id="newPrompt" class="button secondary" data-lock><svg class="icon"><use href="#i-plus"/></svg>新建提示词</button>
+            <h1>剪辑技能与提示词</h1>
+            <button type="button" id="newPrompt" class="button secondary" data-lock><svg class="icon"><use href="#i-plus"/></svg>新建技能或提示词</button>
           </header>
           <p id="promptStatus" class="notice" role="status" hidden></p>
           <div class="prompt-workbench">
             <aside class="surface prompt-index" aria-label="已保存提示词">
               <header class="surface-header"><h2>已保存 <span id="promptCount" class="quiet-label"></span></h2><button type="button" id="reloadPrompts" class="tool" title="重新读取提示词" aria-label="重新读取提示词" data-lock><svg class="icon"><use href="#i-refresh"/></svg></button></header>
-              <label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="promptSearch" type="search" placeholder="搜索提示词或用途" aria-label="搜索提示词或用途"></label>
+              <label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="promptSearch" type="search" placeholder="搜索名称或用途" aria-label="搜索名称或用途"></label>
               <div id="promptList" class="prompt-list"></div>
             </aside>
             <section class="surface prompt-editor" aria-label="编辑提示词">
               <header class="surface-header"><h2 id="promptEditorTitle">新建提示词</h2><span id="promptVersion" class="technical">未保存</span></header>
               <form id="promptForm" class="stack">
-                <div class="field-row"><label>标题<input id="promptTitle" maxlength="64" placeholder="例如：发布前字幕校对" required data-lock></label><label>用途<select id="promptPurpose" data-lock><option value="general">通用</option><option value="planning">剪辑方案</option><option value="subtitles">字幕校对</option></select></label></div>
+                <div class="field-row"><label>标题<input id="promptTitle" maxlength="64" placeholder="例如：发布前字幕校对" required data-lock></label><label>用途<select id="promptPurpose" data-lock><option value="skill">剪辑技能</option><option value="general">通用</option><option value="planning">剪辑方案</option><option value="subtitles">字幕校对</option></select></label></div>
                 <label>正文<textarea id="promptBody" rows="10" maxlength="12288" placeholder="写下要复用的指令或术语；不要填入任何 API 密钥。" required data-lock></textarea></label>
                 <div class="form-actions prompt-actions">
                   <button type="button" id="deletePrompt" class="button text-button" data-lock hidden><svg class="icon"><use href="#i-trash"/></svg>删除</button>
@@ -292,9 +340,43 @@
         <section id="settingsPage" aria-label="偏好设置" hidden>
           <header class="page-heading">
             <h1>偏好设置</h1>
+            <button id="returnToEditor" class="button secondary" hidden>返回剪辑</button>
             <button type="button" id="refreshSettings" class="button secondary"><svg class="icon"><use href="#i-refresh"/></svg>刷新状态</button>
           </header>
           <p id="settingsStatus" class="notice" role="status" hidden></p>
+          <section class="settings-section" aria-labelledby="providersHeading">
+            <div class="assistant-row"><h2 id="providersHeading">模型服务</h2>
+              <button id="addService" class="button compact primary" data-lock>添加服务</button>
+            </div>
+            <p id="serviceHint" class="hint engine-intro">在这里管理服务和模型。保存设置不会调用模型。</p>
+            <div class="boxed-list">
+              <div id="providerList"></div>
+              <details class="settings-details model-console" id="modelConsole">
+                <summary class="settings-row"><span>测试模型连接</span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+                <div class="settings-body">
+                  <p class="hint">密钥在本机配置中引用。单次测试可能产生费用，不会修改剪辑工程。</p>
+                  <form id="modelForm" class="stack">
+                    <label>测试模型<select id="modelProvider"></select></label>
+                    <label>提示词<textarea id="modelPrompt" rows="2" required>请用一句话介绍你自己。</textarea></label>
+                    <div class="form-actions"><button type="submit" id="generateModel" class="button primary" disabled>调用一次模型</button></div>
+                  </form>
+                  <pre id="modelResponse" class="model-output" aria-live="polite" hidden></pre>
+                </div>
+              </details>
+            </div>
+          </section>
+          <section class="settings-section">
+            <h2>外部协作</h2>
+            <details id="codexSetup" class="boxed-list settings-details">
+              <summary class="settings-row">连接 Codex <svg class="icon chevron"><use href="#i-chevron"/></svg></summary>
+              <div class="settings-body stack">
+                <p>在 Codex 的配置文件中加入下面这段，然后重新启动 Codex。只连接你信任的客户端，它能读写本机工程。Codex 使用自己的账号。</p>
+                <textarea id="mcpConfig" rows="6" readonly aria-label="Codex 配置"></textarea>
+                <p>回到工程，打开「协作与记录」，点「交给 Codex」。准备好任务后，把任务说明发给 Codex，等它提交方案，再回 CutBot 确认。</p>
+                <button id="copyMcpConfig" type="button" class="button secondary">复制配置</button>
+              </div>
+            </details>
+          </section>
           <section class="settings-section" aria-labelledby="enginesHeading">
             <h2 id="enginesHeading" tabindex="-1">引擎与工具</h2>
             <p class="hint engine-intro">推荐安装以下两款独立开源工具。它们不是 Adobe 官方版本，也不随 CutBot 打包。</p>
@@ -311,27 +393,6 @@
             <p class="hint engine-note">生成示例需要两者的 CLI。可用 ArtCraft Launcher 或系统包管理器安装，macOS 的 CLI 需另装。安装或更新后请重新打开 CutBot。原生工程格式与 PR / AE 不同。</p>
             <h3 class="engine-health-heading">本机检测</h3>
             <div id="health" class="boxed-list" aria-live="polite"></div>
-          </section>
-          <section class="settings-section" aria-labelledby="providersHeading">
-            <h2 id="providersHeading">模型</h2>
-            <div class="boxed-list">
-              <details class="settings-details">
-                <summary class="settings-row"><span>Provider 配置与能力</span><span id="providerSummary" class="quiet-label">尚未读取</span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
-                <div id="providerList" class="provider-list"></div>
-              </details>
-              <details class="settings-details model-console" id="modelConsole">
-                <summary class="settings-row"><span>测试模型连接</span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
-                <div class="settings-body">
-                  <p class="hint">密钥在本机配置中引用。单次测试可能产生费用，不会修改剪辑工程。</p>
-                  <form id="modelForm" class="stack">
-                    <div class="field-row"><label>Provider<select id="modelProvider"></select></label><label>模型 ID<input id="modelName" placeholder="使用默认模型，或输入模型 ID"></label></div>
-                    <label>提示词<textarea id="modelPrompt" rows="2" required>请用一句话介绍你自己。</textarea></label>
-                    <div class="form-actions"><button type="submit" id="generateModel" class="button primary" disabled>调用一次模型</button></div>
-                  </form>
-                  <pre id="modelResponse" class="model-output" aria-live="polite" hidden></pre>
-                </div>
-              </details>
-            </div>
           </section>
         </section>
     </main>
@@ -408,6 +469,41 @@
     </div>
   </dialog>
 
+  <dialog id="serviceDialog" class="dialog compose-dialog" aria-labelledby="serviceHeading">
+    <header class="dialog-header"><h2 id="serviceHeading">添加模型服务</h2><button data-close="serviceDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <form id="serviceForm" autocomplete="off">
+      <div class="dialog-body stack">
+        <div id="serviceFields" class="stack">
+          <label>服务<select id="servicePreset">
+            <option value="go">OpenCode Go</option><option value="openai">OpenAI</option>
+            <option value="anthropic">Anthropic</option><option value="gemini">Google Gemini</option>
+            <option value="custom">自定义 · OpenAI 兼容</option>
+          </select></label>
+          <label>名称<input id="serviceName" maxlength="64"></label>
+          <label>接口地址<input id="serviceUrl" type="url" placeholder="https://…/v1"></label>
+          <label>API 密钥<input id="serviceKey" type="password" autocomplete="new-password" placeholder="本机服务可留空"></label>
+          <p class="hint">保存在你的系统用户目录中，单独存放，不加密。删除服务会一并删除这份密钥。</p>
+        </div>
+        <div class="assistant-row"><h3>可选模型</h3><button type="button" id="addModel" class="button compact secondary">添加模型</button></div>
+        <div id="serviceModels" class="stack"></div>
+        <p class="hint">填写服务商提供的模型 ID。只给支持图片输入的模型勾选「可看图」，这样剪辑时才能选它。</p>
+        <p id="serviceStatus" class="notice" role="status" hidden></p>
+      </div>
+      <footer class="dialog-footer"><button type="submit" data-lock class="button primary">保存</button></footer>
+    </form>
+  </dialog>
+  <dialog id="skillDialog" class="dialog compose-dialog" aria-labelledby="skillHeading">
+    <header class="dialog-header"><h2 id="skillHeading">审阅剪辑技能</h2><button data-close="skillDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <form id="reviewSkill">
+      <div class="dialog-body stack">
+        <p class="hint">删去私人信息，只留下想复用的剪法。保存后可在技能库修改，每次勾选才会使用。</p>
+        <label>名称<input id="skillTitle" maxlength="64" required></label>
+        <label>做法<textarea id="skillBody" rows="9" required></textarea></label>
+        <p id="skillStatus" class="notice" role="status" hidden></p>
+      </div>
+      <footer class="dialog-footer"><button type="submit" data-lock class="button primary">保存到技能库</button></footer>
+    </form>
+  </dialog>
   <dialog id="roughCutDialog" class="dialog compose-dialog" aria-labelledby="roughCutHeading">
     <header class="dialog-header"><h2 id="roughCutHeading">AI 粗剪</h2><button type="button" data-close="roughCutDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
     <form id="roughCutForm">
@@ -416,9 +512,10 @@
         <div id="roughCutAssets" class="cut-assets" role="group" aria-label="选择视频"></div>
         <p class="hint">选择 1 至 4 段 MP4 / MOV，每段最多 90 秒，合计 256 MiB。使用软件内的模型时会发送剪辑要求、截图和画面位置。</p>
         <label>剪辑要求<textarea name="brief" id="roughCutBrief" maxlength="4000" rows="3" required placeholder="例如：用全景建立场景，然后切到人物特写。"></textarea></label>
-        <div class="field-row">
-          <label>规划方式<select name="provider" id="roughCutProvider"></select></label>
-          <label>模型 ID<input name="model" id="roughCutModel" maxlength="200" placeholder="使用 Provider 的默认模型"></label>
+        <details id="roughCutSkills" class="skill-picker"></details>
+        <div id="cutModelRow" class="stack">
+          <label>剪辑模型<select name="provider" id="roughCutProvider"></select></label>
+          <div class="assistant-row"><p class="hint">只列出可看图的模型。</p><button id="cutEditServices" type="button" class="button compact text-button" data-lock>管理模型</button></div>
         </div>
         <label id="roughCutDialogueOption" class="check-label" hidden>
           <input type="checkbox" id="roughCutDialogue" name="include_dialogue" value="yes" disabled>
@@ -431,8 +528,15 @@
       <div class="dialog-body stack">
         <h3 id="roughCutReviewTitle">待确认方案</h3>
         <p id="roughCutDetails" class="hint"></p>
+        <details class="skill-picker"><summary>查看本次剪辑要求</summary><p id="roughCutRequirements" class="verbatim"></p></details>
+        <div id="appliedSkills"></div>
+        <button id="copyCutTask" type="button" class="button secondary" hidden>复制给 Codex 的任务说明</button>
         <code id="roughCutRunId" class="hint" hidden></code>
         <ol id="roughCutClips" class="rough-cut-clips"></ol>
+        <label id="learnAfterCutOption" class="check-label" hidden>
+          <input type="checkbox" id="learnAfterCut" data-lock>
+          <span id="learnAfterCutLabel"></span>
+        </label>
       </div>
       <footer class="dialog-footer">
         <button type="button" id="newRoughCut" class="button text-button" data-lock>新方案</button>

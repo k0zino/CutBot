@@ -97,6 +97,9 @@ impl ModelProvider for HttpProvider {
         let model = request.model.as_deref().or(self.config.default_model.as_deref())
             .filter(|model| !model.is_empty() && !model.starts_with("REPLACE_WITH_"))
             .ok_or_else(|| ProviderError::Configuration(format!("{} requires request.model or default_model", self.config.id)))?;
+        if self.config.id.starts_with("ui-") && Some(model) != self.config.default_model.as_deref() {
+            return Err(ProviderError::Capability("请在设置里为这个模型单独声明能力".into()));
+        }
         let auth = ResolvedAuth::resolve(&self.config)?;
         let spec = match self.config.protocol {
             Protocol::OpenAiResponses | Protocol::OpenAiCompatible | Protocol::AzureOpenAi => openai::build(&self.config, request, model, &auth)?,
@@ -131,6 +134,11 @@ impl ModelProvider for HttpProvider {
         }
         let value: Value = serde_json::from_str(&body)
             .map_err(|error| ProviderError::Decode(redact(format!("{error}; body={body}"), &secret_refs(&auth))))?;
+        // Do not propagate an echoed credential into a model receipt or chat transcript.
+        if secret_refs(&auth).iter().any(|s| s.expose().len() >= 4 &&
+            (body.contains(s.expose()) || request_id.as_deref().is_some_and(|id| id.contains(s.expose())))) {
+            return Err(ProviderError::Decode("provider echoed a credential".into()));
+        }
         let (text, tool_calls, usage, finish_reason) = match spec.parser {
             ResponseParser::OpenAiResponses => openai::parse_responses(&value),
             ResponseParser::OpenAiChat => openai::parse_chat(&value),

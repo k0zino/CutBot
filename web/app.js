@@ -2,6 +2,8 @@ import { drawLayers, drawTimeline } from './native-view.js';
 import { mountSubtitles } from './subtitles.js';
 import { mountProjectBin } from './project-bin.js';
 import { mountCovers } from './covers.js';
+import { mountServices, selectModels } from './services.js';
+import { mountAssistant } from './assistant.js';
 
 const $ = selector => document.querySelector(selector);
 const pages = ['projects', 'studio', 'subtitles', 'library', 'prompts', 'settings'];
@@ -12,9 +14,8 @@ const desk = { engine: 'filmcraft', key: null, request: 0, pending: new Set(), v
 const activity = { actor: 'all', following: true, polling: false };
 const motion = { plan: null, choice: null };
 const roughCut = { run: null };
-const roughCutStorageKey = () => 'cutbot.pending-rough-cut.' + state.data.project.id;
 const promptBank = { items: null, selected: null, dirty: false, loading: false };
-const promptPurposes = { general: '通用', planning: '剪辑方案', subtitles: '字幕校对' };
+const promptPurposes = { skill: '剪辑技能', general: '通用', planning: '剪辑方案', subtitles: '字幕校对' };
 const assetNames = { gold_ingot: '金锭', diamond: '钻石', iron_ingot: '铁锭' };
 const handoffHints = {
   premiere_xml: '在 Premiere Pro 中选择「文件 → 导入」。XML 引用原位置的素材，搬迁时需要重连。',
@@ -121,9 +122,12 @@ function updateControls() {
   $('#generate').disabled = locked || !state.preset || !!missing.length || (!!$('#motionScene').value && !motion.choice);
   $('#planMotion').disabled = locked || !state.data || !$('#motionScene').value;
   $('#generateModel').disabled = locked || !$('#modelProvider').value;
-  $('#showRoughCut').disabled = $('#startCut').disabled = locked || workspace.hidden || !state.data?.health.filmcraft.available;
+  $('#generateRoughCut').disabled = locked || (!roughCut.external && !$('#roughCutProvider').value);
+  $('#externalCut').disabled = $('#showRoughCut').disabled = $('#startCut').disabled = locked || workspace.hidden || !state.data?.health.filmcraft.available;
+  $('#toggleAssistant').disabled = workspace.hidden;
+  assistant.controls(locked);
   $('#showRoughCut').title = state.data?.health.filmcraft.available ? '从工程素材库选择视频' : '请先安装 FilmCraft CLI';
-  $('#roughCutDialogue').disabled = locked || !$('#roughCutProvider').value;
+  $('#roughCutDialogue').disabled = locked || roughCut.external || !$('#roughCutProvider').value;
   $('#showMarker').hidden = !!live.session || desk.engine !== 'filmcraft';
   $('#showMarker').disabled = locked || !desk.view?.sequence;
   $('#liveSource').disabled = locked || !!live.session;
@@ -159,14 +163,16 @@ async function loadWorkspace(projectId = state.data?.project?.id, { reloadNative
   renderLibrary();
   renderHealth();
   updateControls();
-  if (state.page === 'studio') void loadNativeView(reloadNative);
+  if (state.page === 'studio') await loadNativeView(reloadNative);
 }
 
 async function loadProviders() {
   try {
-    state.providers = await api('/api/providers');
-    renderProviders();
-  } catch (error) { notice('#settingsStatus', `无法读取 Provider：${error.message}`, true); }
+    state.providers = services.render(await api('/api/services', { cache: 'no-store' }));
+    selectModels($('#modelProvider'), readyProviders(), '请先添加模型');
+    assistant.providers(readyProviders());
+    updateControls();
+  } catch (error) { notice('#settingsStatus', `无法读取模型服务：${error.message}`, true); }
 }
 
 const subtitles = mountSubtitles({ api, notice, confirmAction, element, button });
@@ -174,11 +180,28 @@ const covers = mountCovers({ api, post, work, notice, timecode, ticksPerSecond: 
 
 const bin = mountProjectBin({ api, post, work, element, icon, button, notice, toast, loadWorkspace,
   goTo, selectProject, projectUrl, dateFormat });
+const services = mountServices({ post, work, element, button, toast, notice, confirmAction, reload: loadProviders });
+const assistant = mountAssistant({ api, post, work, element, button, notice, toast, goTo, confirmAction,
+  openCut: (brief, provider) => {
+    // Open a fresh form. Keep the previous pending plan recoverable until a new one is submitted.
+    roughCut.run = null;
+    $('#roughCutBrief').value = brief;
+    showRoughCut(true);
+    if (roughCutProviders().some(p => p.id === provider)) {
+      $('#roughCutProvider').value = provider;
+      $('#roughCutProvider').onchange();
+    }
+  },
+  skillSaved: item => {
+    if (promptBank.items) { promptBank.items.push(item); renderPromptBank(); }
+  },
+});
 
 function readPage() {
   const requested = location.hash.slice(1);
   const page = pages.includes(requested) ? requested : 'projects';
   if (state.page === page) return;
+  delete $('#returnToEditor').dataset.resume;
   document.body.dataset.page = state.page = page;
   for (const name of pages) $(`#${name}Page`).hidden = name !== page;
   for (const link of document.querySelectorAll('[data-page]')) {
@@ -209,6 +232,7 @@ function goTo(page) {
 function renderProjects() {
   const { project, presets, operations } = state.data;
   bin.render(state.data);
+  assistant.project(project);
   if (roughCut.projectId !== project?.id) {
     roughCut.projectId = project?.id;
     roughCut.run = null;
@@ -241,6 +265,7 @@ function renderProjects() {
   const draft = project?.status === 'draft' && project.preset_id === 'blank';
   $('#emptyProject').hidden = ready || draft;
   workspace.hidden = !ready && !draft;
+  $('#returnToEditor').hidden = workspace.hidden;
   $('#blankTimeline').hidden = !draft;
   $('#saveExport').hidden = $('.desk-actions').hidden = $('.native-files').hidden = !ready;
   $('#filmDesk').hidden = !ready || desk.engine !== 'filmcraft';
@@ -884,17 +909,17 @@ function renderPromptBank() {
     row.append(element('strong', '', entry.draft.title), element('span', 'hint', `${promptPurposes[entry.draft.purpose]} · R${entry.revision}`));
     return row;
   });
-  $('#promptList').replaceChildren(...(rows.length ? rows : [element('p', 'empty-line', promptBank.loading ? '正在读取…' : items.length ? '未找到匹配提示词。' : '暂无提示词。可在右侧写下第一条。')]));
+  $('#promptList').replaceChildren(...(rows.length ? rows : [element('p', 'empty-line', promptBank.loading ? '正在读取…' : items.length ? '没有匹配的条目。' : '可在右侧手写，也可以请剪辑助手总结技能。')]));
   updateControls();
 }
 
 function editPrompt(entry) {
   promptBank.selected = entry;
   promptBank.dirty = false;
-  $('#promptEditorTitle').textContent = entry ? '编辑提示词' : '新建提示词';
+  $('#promptEditorTitle').textContent = entry ? '编辑' + (entry.draft.purpose === 'skill' ? '技能' : '提示词') : '新建技能或提示词';
   $('#promptVersion').textContent = entry ? `R${entry.revision} · 本机` : '未保存';
   $('#promptTitle').value = entry?.draft.title ?? '';
-  $('#promptPurpose').value = entry?.draft.purpose ?? 'general';
+  $('#promptPurpose').value = entry?.draft.purpose ?? 'skill';
   $('#promptBody').value = entry?.draft.body ?? '';
   $('#deletePrompt').hidden = !entry;
   renderPromptBank();
@@ -959,27 +984,6 @@ function renderHealth() {
   }));
 }
 
-function renderProviders() {
-  const ready = readyProviders();
-  $('#providerSummary').textContent = `${ready.length} 个已配置 / ${state.providers.length} 个`;
-  $('#providerList').replaceChildren(...state.providers.map(provider => {
-    const item = element('article', 'provider-item');
-    const head = element('header');
-    const ready = provider.configured && provider.adapter_available;
-    const status = !provider.adapter_available ? '适配器未启用' : !provider.enabled ? '停用' : ready ? '已配置' : '未配置';
-    head.append(element('strong', '', provider.id), element('span', `provider-state ${ready ? 'ready' : ''}`, status));
-    const capabilities = [['tool_calling', '工具'], ['vision', '视觉'], ['structured_output', '结构化输出']]
-      .filter(([key]) => provider.capabilities[key]).map(([, label]) => label);
-    item.append(head, element('small', '', `${provider.protocol} · ${provider.default_model || '调用时指定模型'}`),
-      element('small', '', `声明能力：${capabilities.join(' / ') || '文本'} · 未在此验证模型`));
-    return item;
-  }));
-  const chatProviders = ready.filter(provider => provider.protocol !== 'opencode-go-decision');
-  const selected = $('#modelProvider').value;
-  $('#modelProvider').replaceChildren(...(chatProviders.length ? chatProviders.map(provider => new Option(provider.id, provider.id)) : [new Option('没有已配置的 Provider', '')]));
-  if (chatProviders.some(provider => provider.id === selected)) $('#modelProvider').value = selected;
-}
-
 // Desktop splitter only changes the visible panel sizes, never the project.
 function dividerLimits() {
   const styles = getComputedStyle(workspace);
@@ -1034,6 +1038,7 @@ window.addEventListener('hashchange', readPage);
 $('#toggleInspector').onclick = () => {
   const inspector = $('#projectInspector');
   inspector.hidden = !inspector.hidden;
+  if (!inspector.hidden) assistant.hide();
   $('#toggleInspector').setAttribute('aria-expanded', String(!inspector.hidden));
 };
 $('#startCut').onclick = () => $('#showRoughCut').click();
@@ -1202,19 +1207,21 @@ $('#promptForm').onsubmit = event => {
       const saved = entry ? await promptRequest(`/api/prompts/${entry.id}`, 'PUT', { expected_revision: entry.revision, draft }) : await post('/api/prompts', draft);
       promptBank.items = [...promptBank.items.filter(item => item.id !== saved.id), saved];
       editPrompt(saved);
+      void assistant.loadSkills();
       notice('#promptStatus');
-      toast('提示词已保存在本机');
+      toast('已保存在本机');
     } catch (error) { notice('#promptStatus', error.message, true); }
   });
 };
 $('#deletePrompt').onclick = async () => {
   const entry = promptBank.selected;
-  if (!entry || !await confirmAction('删除提示词', `删除「${entry.draft.title}」并放弃当前表单内容？`, '删除', true)) return;
+  if (!entry || !await confirmAction('删除条目', `删除「${entry.draft.title}」并放弃当前表单内容？`, '删除', true)) return;
   await work(async () => {
     try {
       await promptRequest(`/api/prompts/${entry.id}`, 'DELETE', { expected_revision: entry.revision });
       promptBank.items = promptBank.items.filter(item => item.id !== entry.id);
       editPrompt(null);
+      void assistant.loadSkills();
       notice('#promptStatus');
     } catch (error) { notice('#promptStatus', error.message, true); }
   });
@@ -1283,7 +1290,7 @@ $('#showEngineDownloads').onclick = () => {
   $('#enginesHeading').focus();
 };
 for (const closer of document.querySelectorAll('[data-close]')) closer.onclick = () => $(`#${closer.dataset.close}`).close();
-for (const dialog of [$('#newProjectDialog'), $('#composeDialog'), $('#importDialog'), $('#markerDialog'), $('#coverDialog'), $('#roughCutDialog'), handoffDialog]) dialog.addEventListener('cancel', event => {
+for (const dialog of [$('#newProjectDialog'), $('#composeDialog'), $('#importDialog'), $('#markerDialog'), $('#coverDialog'), $('#skillDialog'), $('#roughCutDialog'), handoffDialog]) dialog.addEventListener('cancel', event => {
   if (state.busyDialog === dialog) event.preventDefault();
 });
 function renderMotionPlan() {
@@ -1391,35 +1398,46 @@ $('#importForm').onsubmit = event => {
   }, $('#importDialog'));
 };
 
+// Display only. All native cut positions remain integer frames.
+const secondsAt = frame => (Math.round(frame * 100 / 30) / 100) + ' 秒';
+
 function renderRoughCut() {
   const run = roughCut.run;
   $('#roughCutForm').hidden = !!run;
   $('#roughCutReview').hidden = !run;
   if (!run) return;
   const pending = run.status === 'pending_confirmation';
-  $('#roughCutReviewTitle').textContent = pending ? '待确认方案' : '等待外部 Agent 提交方案';
-  $('#roughCutRunId').hidden = pending;
+  $('#roughCutRequirements').textContent = run.brief;
+  assistant.review(run.skills || []);
+  const assistantModel = assistant.modelId();
+  $('#learnAfterCutOption').hidden = !pending || !assistantModel;
+  $('#learnAfterCut').checked = false;
+  $('#learnAfterCutLabel').textContent = `导出后总结剪法 · 助手额外调用一次 ${assistantModel}，保存前由我审阅`;
+  $('#roughCutReviewTitle').textContent = pending ? '待确认方案' : '等 Codex 提交剪辑方案';
+  $('#copyCutTask').hidden = $('#roughCutRunId').hidden = pending;
   $('#roughCutRunId').textContent = run.run_id;
   const reviewed = run.planner?.reviewed_frames?.length;
   $('#roughCutDetails').textContent = pending
-    ? [run.name, run.planner.model || '外部 Agent', `${run.duration_frames} 帧 / 30 fps`,
+    ? [run.name, run.planner.model || '外部协作', '成片 ' + secondsAt(run.duration_frames),
        reviewed && `模型补看了 ${reviewed} 帧`].filter(Boolean).join(' · ')
-    : '将任务 ID 交给已连接 CutBot 的 Agent，提交后刷新方案。';
+    : '将任务说明复制给已连接的 Codex，提交后点刷新方案。';
   const items = pending ? run.clips.map(clip => {
     const source = run.sources[clip.source - 1];
     const row = element('li');
     const content = element('div', 'rough-cut-clip');
     const frame = source.sample_frames.find(frame => frame >= clip.in_frame && frame < clip.out_frame);
-    if (frame !== undefined) {
-      const image = element('img');
-      image.src = `/api/rough-cuts/${run.run_id}/samples/${clip.source}/${frame}`;
-      image.alt = `${source.name} 第 ${frame} 帧`;
-      content.append(image);
-    }
-    content.append(element('span', '', `${source.name} · 第 ${clip.in_frame} 帧起至第 ${clip.out_frame} 帧前`));
+    const image = element('img');
+    const position = frame ?? clip.in_frame;
+    image.src = `/api/rough-cuts/${run.run_id}/${frame === undefined ? 'frames' : 'samples'}/${clip.source}/${position}`;
+    image.alt = `${source.name} 第 ${position} 帧`;
+    const info = element('div');
+    info.title = `第 ${clip.in_frame} 帧起至第 ${clip.out_frame} 帧前 · 30 fps`;
+    info.append(element('strong', '', source.name), element('p', 'hint',
+      `取 ${secondsAt(clip.in_frame)} 至 ${secondsAt(clip.out_frame)} · 用 ${secondsAt(clip.out_frame - clip.in_frame)}`));
+    content.append(image, info);
     row.append(content);
     return row;
-  }) : run.sources.map(source => element('li', '', `${source.name} · ${source.frames} 帧`));
+  }) : run.sources.map(source => element('li', '', `${source.name} · ${secondsAt(source.frames)}`));
   $('#roughCutClips').replaceChildren(...items);
   $('#applyRoughCut').hidden = !pending;
   $('#refreshRoughCut').hidden = pending;
@@ -1427,19 +1445,15 @@ function renderRoughCut() {
 
 function rememberRoughCut(run) {
   roughCut.run = run;
-  try {
-    if (run) sessionStorage.setItem(roughCutStorageKey(), run.run_id);
-    else sessionStorage.removeItem(roughCutStorageKey());
-  } catch { /* The current dialog still works without browser storage. */ }
   renderRoughCut();
 }
 
 async function refreshRoughCut(id) {
-  if (!id) return;
   notice('#roughCutStatus', '正在读取剪辑方案…');
   try {
-    const run = await api(`/api/rough-cuts/${id}`);
-    if (run.status === 'verified') {
+    const run = await api(id ? `/api/rough-cuts/${id}` :
+      `/api/projects/${state.data.project.id}/pending-cut?external=${roughCut.external}`);
+    if (run?.status === 'verified') {
       rememberRoughCut(null);
       $('#roughCutDialog').close();
       goTo('studio');
@@ -1455,35 +1469,52 @@ async function refreshRoughCut(id) {
 }
 
 $('#roughCutProvider').onchange = () => {
-  const provider = roughCutProviders().find(item => item.id === $('#roughCutProvider').value);
-  $('#roughCutModel').disabled = !provider;
-  $('#roughCutModel').value = '';
-  $('#roughCutModel').placeholder = provider?.default_model || '输入支持视觉的模型 ID';
-  $('#roughCutDialogueOption').hidden = !provider;
+  $('#roughCutDialogueOption').hidden = roughCut.external || !$('#roughCutProvider').value;
   updateControls();
 };
-$('#showRoughCut').onclick = () => {
+$('#returnToEditor').onclick = () => {
+  const resume = $('#returnToEditor').dataset.resume;
+  goTo('studio');
+  if (resume === state.data.project.id) showRoughCut(true);
+};
+$('#editServices').onclick = () => {
+  goTo('settings');
+  if (!readyProviders().length && !$('#addService').hidden) $('#addService').click();
+};
+$('#cutEditServices').onclick = () => {
+  $('#roughCutDialog').close();
+  $('#editServices').click();
+  $('#returnToEditor').dataset.resume = state.data.project.id;
+};
+$('#openCodexSetup').onclick = () => { goTo('settings'); $('#codexSetup').open = true; $('#codexSetup').scrollIntoView(); };
+$('#showRoughCut').onclick = () => showRoughCut(false);
+$('#externalCut').onclick = () => showRoughCut(false, true);
+$('#copyCutTask').onclick = async () => {
+  const task = '请用 CutBot MCP 剪辑任务 ' + roughCut.run.run_id +
+    '。先用 get_rough_cut 读要求和选用的技能，用 rough_cut_frame 看样帧，再用 propose_rough_cut 提交方案。我会回 CutBot 确认。';
+  try { await navigator.clipboard.writeText(task); toast('已复制任务说明'); }
+  catch { $('#roughCutRunId').textContent = task; }
+};
+function showRoughCut(fresh, external = false) {
   bin.pause();
   video.pause();
   bin.prepareCut();
+  void assistant.loadSkills();
+  roughCut.run = null;
+  roughCut.external = external;
+  $('#roughCutHeading').textContent = external ? '交给 Codex' : 'AI 粗剪';
+  $('#generateRoughCut').textContent = external ? '准备剪辑任务' : '生成剪辑方案';
+  $('#cutModelRow').hidden = external;
   const dialog = $('#roughCutDialog');
-  const providers = roughCutProviders();
   const select = $('#roughCutProvider');
-  const selected = select.options.length ? select.value : null;
-  select.replaceChildren(...providers.map(provider => new Option(
-    provider.protocol === 'opencode-go-decision' ? 'OpenCode Go · 候选快选' : `${provider.id} · 自主选段`, provider.id,
-  )), new Option('外部 Agent', ''));
-  select.value = selected === '' || providers.some(provider => provider.id === selected) ? selected
-    : (providers.find(provider => provider.protocol === 'opencode-go-decision')?.id
-      || providers.find(provider => provider.default_model)?.id || '');
+  selectModels(select, roughCutProviders(), '请先在设置里添加可看图的模型');
+  select.disabled = external;
   select.onchange();
   renderRoughCut();
   notice('#roughCutStatus');
   dialog.showModal();
-  let saved;
-  try { saved = sessionStorage.getItem(roughCutStorageKey()); } catch { /* Browser storage can be disabled. */ }
-  void work(() => refreshRoughCut(roughCut.run?.run_id || saved), dialog);
-};
+  if (!fresh) void work(() => refreshRoughCut(null), dialog);
+}
 $('#newRoughCut').onclick = () => { rememberRoughCut(null); notice('#roughCutStatus'); };
 $('#refreshRoughCut').onclick = () => work(() => refreshRoughCut(roughCut.run?.run_id), $('#roughCutDialog'));
 $('#roughCutForm').onsubmit = event => {
@@ -1495,6 +1526,7 @@ $('#roughCutForm').onsubmit = event => {
   }
   const form = new FormData(event.currentTarget);
   form.set('bin', JSON.stringify(selection));
+  form.set('skills', JSON.stringify(assistant.selection()));
   void work(async () => {
     notice('#roughCutStatus', form.get('provider') ? '正在准备素材并请模型剪出方案…' : '正在准备素材与样帧…');
     try {
@@ -1503,19 +1535,24 @@ $('#roughCutForm').onsubmit = event => {
     } catch (error) { notice('#roughCutStatus', error.message, true); }
   }, $('#roughCutDialog'));
 };
-$('#applyRoughCut').onclick = () => {
+$('#applyRoughCut').onclick = async () => {
   const run = roughCut.run;
   if (run?.status !== 'pending_confirmation') return;
-  void work(async () => {
+  const learn = $('#learnAfterCut').checked;
+  let verified;
+  await work(async () => {
     notice('#roughCutStatus', '正在生成并验收 FilmCraft 工程和 MP4…');
     try {
       const project = await post(`/api/rough-cuts/${run.run_id}/apply`, { expected_revision: run.expected_revision, confirmed: true });
+      assistant.resetSkills();
       rememberRoughCut(null);
       $('#roughCutDialog').close();
       goTo('studio');
       await reloadAfterWrite(project.id, '#studioStatus', '原生工程和 MP4 已验收');
+      verified = project;
     } catch (error) { notice('#roughCutStatus', error.message, true); }
   }, $('#roughCutDialog'));
+  if (learn && verified) await assistant.afterCut(verified);
 };
 
 $('#modelForm').onsubmit = event => {
@@ -1525,10 +1562,10 @@ $('#modelForm').onsubmit = event => {
   void work(async () => {
     const output = $('#modelResponse');
     output.hidden = false;
-    output.textContent = '正在等待 Provider 响应…';
+    output.textContent = '正在等待模型回复…';
     try {
       const response = await post('/api/model/generate', {
-        provider, model: $('#modelName').value.trim() || null,
+        provider,
         messages: [{ role: 'user', content: [{ type: 'text', text: $('#modelPrompt').value }] }],
         max_output_tokens: 1024, budget: { max_provider_calls: 1, max_output_tokens: 1024 },
       });

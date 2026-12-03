@@ -33,6 +33,9 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/", get(index))
         .route("/app.js", get(app_script))
         .route("/project-bin.js", get(|| async { javascript(include_str!("../web/project-bin.js")) }))
+        .route("/assistant.js", get(|| async { javascript(include_str!("../web/assistant.js")) }))
+        .route("/api/projects/{project_id}/assistant", get(assistant_history).post(ask_assistant).delete(clear_assistant)
+            .layer(DefaultBodyLimit::max(48 * 1024)))
         .route("/native-view.js", get(native_view_script))
         .route("/subtitles.js", get(subtitles_script))
         .route("/covers.js", get(covers_script))
@@ -41,6 +44,8 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
         .route("/api/health", get(health))
         .route("/api/providers", get(providers))
+        .route("/api/services", get(services))
+        .route("/services.js", get(|| async { javascript(include_str!("../web/services.js")) }))
         .route("/api/model/generate", post(generate_model))
         .route("/api/bootstrap", get(bootstrap))
         .route("/api/project/demo", post(generate_demo))
@@ -50,6 +55,7 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/api/projects/{project_id}/thumbnail/{role}", get(media_thumbnail))
         .route("/api/projects/{project_id}/proxy/{role}", get(media_proxy))
         .route("/api/rough-cuts", post(plan_rough_cut).layer(DefaultBodyLimit::max(rough_cut::MAX_UPLOAD + 1024 * 1024)))
+        .route("/api/projects/{project_id}/pending-cut", get(pending_cut))
         .route("/api/rough-cuts/{id}", get(get_rough_cut))
         .route("/api/rough-cuts/{id}/samples/{source}/{frame}", get(rough_cut_sample))
         .route("/api/rough-cuts/{id}/frames/{source}/{frame}", get(rough_cut_frame))
@@ -85,6 +91,7 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
     let desktop = desktop_key.is_some();
     let router = if desktop {
         router
+            .route("/api/services", post(update_services).layer(DefaultBodyLimit::max(48 * 1024)))
             .route("/api/projects/{project_id}/live", post(start_live))
             .route("/api/projects/{project_id}/live/{session_id}/frame", get(live_frame))
             .route("/api/projects/{project_id}/live/{session_id}/timeline", get(live_timeline))
@@ -141,6 +148,35 @@ async fn providers(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(state.provider_statuses())
 }
 
+async fn services(State(state): State<Arc<AppState>>, Extension(desktop): Extension<DesktopSurface>) -> impl IntoResponse {
+    let mut view = state.services.view(desktop.0);
+    if desktop.0 && let Ok(binary) = std::env::current_exe() {
+        view["mcp"] = serde_json::json!({"command":binary, "args":["mcp"], "env":{
+            "CUTBOT_ROOT":state.config.root, "CUTBOT_DATA_DIR":state.config.data_dir,
+        }});
+    }
+    ([(header::CACHE_CONTROL, "no-store")], Json(view))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServiceChange {
+    revision: u64,
+    change: crate::services::Change,
+}
+
+async fn update_services(
+    State(state): State<Arc<AppState>>, Extension(writes): Extension<Arc<Semaphore>>,
+    body: Result<Json<ServiceChange>, axum::extract::rejection::JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let Json(input) = body.map_err(|_| crate::services::Invalid("服务设置格式无效"))?;
+    complete_write(writes, async move {
+        let _guard = state.store.lock_writes().await?;
+        state.services.change(input.revision, input.change).await
+    }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize)]
 struct GenerateRequest {
     #[serde(default)]
@@ -158,6 +194,33 @@ async fn generate_model(
     Json(request): Json<GenerateRequest>,
 ) -> Result<impl IntoResponse, AppError> {
     Ok(Json(state.generate_model(request.provider.as_deref(), request.task.as_deref(), request.request, request.budget).await?))
+}
+
+async fn assistant_history(
+    State(state): State<Arc<AppState>>, Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(crate::assistant::history(&state, id).await?)))
+}
+
+async fn ask_assistant(
+    State(state): State<Arc<AppState>>, Path(id): Path<Uuid>, Json(request): Json<crate::assistant::Request>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(crate::assistant::ask(&state, id, request).await?)))
+}
+
+async fn clear_assistant(
+    State(state): State<Arc<AppState>>, Path(id): Path<Uuid>, Json(request): Json<RevisionPrecondition>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(Json(crate::assistant::clear(&state, id, request.expected_revision).await?))
+}
+
+#[derive(Deserialize)]
+struct PendingCut { external: bool }
+
+async fn pending_cut(
+    State(state): State<Arc<AppState>>, Path(id): Path<Uuid>, Query(query): Query<PendingCut>,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(rough_cut::pending(&state, id, query.external).await?)))
 }
 
 async fn plan_rough_cut(
@@ -684,6 +747,19 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
     fn from(error: E) -> Self {
         let error = error.into();
         let message = error.to_string();
+        if error.is::<crate::services::Invalid>() {
+            return Self { status: StatusCode::BAD_REQUEST, message, code: Some("service_invalid"), current_revision: None };
+        }
+        if let Some(reason) = error.downcast_ref::<crate::assistant::Error>() {
+            use crate::assistant::Error::*;
+            let (status, code) = match reason {
+                Input(_) => (StatusCode::BAD_REQUEST, "assistant_input"),
+                Stale => (StatusCode::CONFLICT, "assistant_stale"),
+                InvalidReply => (StatusCode::UNPROCESSABLE_ENTITY, "assistant_reply"),
+                Provider(_) => (StatusCode::BAD_GATEWAY, "assistant_provider"),
+            };
+            return Self { status, message, code: Some(code), current_revision: None };
+        }
         if error.is::<project_media::Invalid>() {
             return Self { status: StatusCode::BAD_REQUEST, message, code: Some("invalid_media"), current_revision: None };
         }
@@ -726,6 +802,7 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
                 PromptError::Missing => (StatusCode::NOT_FOUND, "prompt_missing", None),
                 PromptError::Conflict { current } => (StatusCode::CONFLICT, "prompt_conflict", Some(*current)),
                 PromptError::Invalid => (StatusCode::BAD_REQUEST, "prompt_invalid", None),
+                PromptError::Selection => (StatusCode::BAD_REQUEST, "skill_selection", None),
                 PromptError::Full => (StatusCode::CONFLICT, "prompt_full", None),
             };
             return Self { status, message, code: Some(code), current_revision };

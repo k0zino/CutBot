@@ -203,6 +203,12 @@ impl ProvidersFile {
 
 pub fn default_catalog() -> ProvidersFile {
     let mut providers = Vec::new();
+    let mut flash = ProviderConfig::new("opencode-go-chat", Protocol::OpenAiCompatible,
+        "https://opencode.ai/inference/go/openai/v1", "OPENCODE_GO_API_KEY");
+    flash.default_model = Some("deepseek-v4.1-flash".into());
+    flash.capabilities.tool_calling = Some(false);
+    flash.capabilities.structured_output = Some(false);
+    providers.push(flash);
     let mut go = ProviderConfig::new("opencode-go", Protocol::OpenCodeGoDecision,
         "https://opencode.ai/inference/go/systemone/v1", "OPENCODE_GO_API_KEY");
     go.default_model = Some("gemini-decision-1".into());

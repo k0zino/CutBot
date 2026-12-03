@@ -31,7 +31,9 @@
 - 多 Provider 模型接入：OpenAI、Anthropic、Gemini、Azure、Vertex、OpenAI-compatible、Ollama，以及可选 Bedrock；
 - Provider 能力协商、任务路由、并发/重试/预算、密钥引用、HTTP/CLI/Web 调用与 Mock 合约测试。
 
-「新建工程」从空白草稿开始，适合导入自己的素材。「体验示例」用内置素材和预设生成一个 6 秒的工程和 MP4，无需配置 AI。「AI 粗剪」是短视频试用功能，模型根据每段视频的少量截图给出选段方案。确认后会生成可编辑的 FilmCraft 工程和 MP4。合成样片已跑通这条流程，真实素材的剪辑质量待验收。 [CutBot 怎么让 AI 剪视频](docs/AI_EDITING.md)
+「新建工程」从空白草稿开始，适合导入自己的素材。「体验示例」用内置素材和预设生成一个 6 秒的工程和 MP4，无需配置 AI。
+
+打开工程右侧的「AI 助手」可以讨论剪法、整理要求，把经验总结成下次可选的文字技能。只有口播稿时，左侧「找素材」会建议画面和搜索词，目前可查本工程的文件名，联网搜集和下载还未接入。「AI 粗剪」根据视频截图给出选段方案，确认后生成 FilmCraft 工程和 MP4。真实 OpenCode Go 的 DeepSeek Flash 已用合成短片跑通这条流程。 [怎么用](docs/AI_EDITING.md) · [配置模型](docs/PROVIDERS.md)
 
 ## 快速开始
 

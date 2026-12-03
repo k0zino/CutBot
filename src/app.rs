@@ -22,7 +22,7 @@ pub struct AppState {
     pub config: Config,
     pub store: Store,
     presets: Vec<StylePreset>,
-    pub providers: Arc<ProviderRegistry>,
+    pub services: crate::services::Services,
     pub live_filmcraft: LiveFilmCraft,
 }
 
@@ -49,14 +49,14 @@ impl AppState {
     pub async fn new(config: Config) -> anyhow::Result<Arc<Self>> {
         let store = Store::new(config.data_dir.clone());
         store.init().await?;
-        let providers = ProviderRegistry::load(&config.root).await?;
+        let services = crate::services::Services::load(&config).await?;
         let presets = presets::presets();
         for preset in &presets { preset.validate()?; }
         Ok(Arc::new(Self {
             config,
             store,
             presets,
-            providers,
+            services,
             live_filmcraft: LiveFilmCraft::default(),
         }))
     }
@@ -71,7 +71,8 @@ impl AppState {
         }
     }
 
-    pub fn provider_statuses(&self) -> Vec<ProviderStatus> { self.providers.statuses() }
+    pub fn providers(&self) -> Arc<ProviderRegistry> { self.services.registry() }
+    pub fn provider_statuses(&self) -> Vec<ProviderStatus> { self.providers().statuses() }
 
     pub async fn generate_model(
         &self,
@@ -81,8 +82,8 @@ impl AppState {
         budget: RunBudget,
     ) -> anyhow::Result<ModelResponse> {
         match (provider, task) {
-            (Some(provider), None) => Ok(self.providers.session(provider, budget)?.generate(request).await?),
-            (None, Some(task)) => Ok(self.providers.router().generate(task, request, budget).await?),
+            (Some(provider), None) => Ok(self.providers().session(provider, budget)?.generate(request).await?),
+            (None, Some(task)) => Ok(self.providers().router().generate(task, request, budget).await?),
             _ => anyhow::bail!("specify exactly one of provider or task"),
         }
     }

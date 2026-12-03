@@ -77,6 +77,10 @@ impl BudgetTracker {
 }
 
 impl ProviderRegistry {
+    pub fn config(&self) -> ProvidersFile {
+        ProvidersFile { providers: self.configs.values().cloned().collect(), routing: self.routing.clone() }
+    }
+
     pub async fn load(root: &Path) -> Result<Arc<Self>, ProviderError> {
         let configured = std::env::var_os("CUTBOT_PROVIDERS_CONFIG").map(PathBuf::from)
             .unwrap_or_else(|| root.join("providers.toml"));

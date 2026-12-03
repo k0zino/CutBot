@@ -21,6 +21,8 @@ MCP 使用 **stdio JSON-RPC**，只能由启动它的客户端通过 stdin/stdou
 
 ## Codex 配置
 
+桌面版的「偏好设置 → 外部协作 → 连接 Codex」能复制本机的配置，包括程序位置、工程目录与数据目录。连接后，进入工程的「协作与记录 → 交给 Codex」。选视频、写要求，点「准备剪辑任务」，把说明发给 Codex。它提交后回工作台刷新方案并确认导出。
+
 在 Codex 的 MCP 配置中增加：
 
 ```toml
@@ -54,6 +56,9 @@ claude mcp add cutbot -- /absolute/path/to/CutBot/target/release/cutbot-harness 
 
 | 工具 | 读/写 | 作用 |
 |---|---|---|
+| `get_rough_cut` | 只读 | 用任务 ID 获取要求、已选技能、素材与样帧位置 |
+| `rough_cut_frame` | 只读 | 返回用户提供的视频中的一张 JPEG |
+| `propose_rough_cut` | 写方案 | 提交选段，用户确认后才生成工程 |
 | `get_project_context` | 只读 | 指定或当前工程、revision、最近操作、引擎状态、Provider 数量摘要 |
 | `list_audio_library` | 只读 | 按音乐/音效、关键词、limit 检索本机音频库 |
 | `inspect_filmcraft_timeline` | 只读 | 调用 FilmCraft CLI 读取真实 sequence：轨道、clips、标记、帧率 |
@@ -66,7 +71,7 @@ claude mcp add cutbot -- /absolute/path/to/CutBot/target/release/cutbot-harness 
 | `list_model_providers` | 只读 | Provider 配置/能力状态，不返回密钥 |
 | `get_operation_log` | 只读 | 最近操作与 revision |
 
-工具参数使用严格 Schema：未知参数会作为 `isError` 内容返回，而不是静默忽略。工程相关的只读工具可接受 `project_id`；省略时读取默认工程。所有写入工具**必须**传 `project_id` 和 `expected_revision`，成功后以 `Actor::Ai` 记录到 `operations.jsonl`。工作台把此来源标成「Agent · MCP」；这表示操作经该接口提交，不意味着 CutBot 发起过模型调用。
+工程写入必须传 `project_id` 和 `expected_revision`。粗剪提案使用任务的 `run_id` 和 `expected_revision`。只有实际剪辑通过检查，才会以 `Actor::Ai` 记入 `operations.jsonl`。收到 MCP 提案不表示 CutBot 调用过模型。
 
 ## 推荐调用顺序
 
@@ -121,7 +126,7 @@ python3 scripts/verify-mcp.py
 
 - 启动真实 `cutbot-harness mcp` 子进程；
 - 协商 `2025-06-18` 与 `2025-11-25`；
-- 验证 11 个工具、严格 Schema 和 annotations；
+- 验证 14 个工具、严格 Schema 和 annotations。先运行 `verify-demo.py` 可额外检查隔离样片的原生状态。
 - 在隔离数据目录读取空工程与内置音频；
 - 在真实 `data/` 工程上调用 FilmCraft / EffectCraft inspect；
 - 验证未知参数、未知方法和工具错误的返回形状；

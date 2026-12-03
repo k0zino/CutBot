@@ -107,6 +107,7 @@ export function mountProjectBin({ api, post, work, element, icon, button, notice
   function preview(item) {
     pause();
     active = item?.role;
+    $('#mediaBin').dispatchEvent(new CustomEvent('previewchange', { detail: item }));
     const ready = project?.status === 'ready';
     const showSource = !!item || !ready;
     $('#timelineViewer').hidden = showSource;
@@ -219,6 +220,10 @@ export function mountProjectBin({ api, post, work, element, icon, button, notice
     const previous = project;
     project = data.project;
     items = project ? mediaItems(project, data.library) : [];
+    const hasVideo = items.some(item => item.eligible);
+    $('#startCut').hidden = !hasVideo;
+    $('#startScript').hidden = hasVideo;
+    $('#timelineHint').textContent = hasVideo ? '选好视频后，生成第一版时间线' : '从左侧导入视频，或先按口播稿找素材';
     if (project?.id !== previous?.id || project?.status !== previous?.status) {
       notice('#binStatus');
       notice('#studioStatus');

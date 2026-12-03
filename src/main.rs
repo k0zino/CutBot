@@ -13,6 +13,8 @@ mod presets;
 mod project_media;
 mod prompts;
 mod rough_cut;
+mod assistant;
+mod services;
 mod store;
 mod subtitles;
 mod time;
@@ -37,7 +39,7 @@ async fn main() -> anyhow::Result<()> {
         for (name, engine) in [("filmcraft", &config.filmcraft), ("effectcraft", &config.effectcraft), ("photocraft", &config.photocraft)] {
             if let Some(version) = &engine.health.version { report[format!("{name}_version")] = version.clone().into(); }
         }
-        report["providers"] = serde_json::to_value(providers::ProviderRegistry::load(&config.root).await?.statuses())?;
+        report["providers"] = serde_json::to_value(services::Services::load(&config).await?.registry().statuses())?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }

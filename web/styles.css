@@ -557,3 +557,73 @@ summary.settings-row:hover { background: var(--hover); }
   .library-tools { grid-template-columns: minmax(0, 1fr) 100px; }
   .library-tools > span { grid-column: 1/-1; }
 }
+
+body:not([data-page="studio"]) #toggleAssistant { display: none; }
+#toggleAssistant[aria-expanded="true"] { background: var(--selected); color: var(--accent); }
+#binContents { display: contents; }
+.bin-tabs { display: flex; gap: 12px; align-self: stretch; }
+.bin-tabs button { background: transparent; border: 0; padding: 0; color: var(--muted); white-space: nowrap; font-weight: 650; }
+.bin-tabs button[aria-pressed="true"] { color: var(--accent); box-shadow: 0 2px var(--accent); }
+#footageFinder { overflow: auto; padding: 12px; flex: 1; }
+#footageScript { width: 100%; min-height: 72px; resize: vertical; }
+#footageFinder > .assistant-row { margin: 8px 0; }
+#finderModel { display: block; max-width: 65%; overflow: hidden; text-overflow: ellipsis; }
+#footagePlan, .shot-card { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+#footagePlan h3 { font-size: 14px; margin-top: 18px; }
+.shot-card { padding: 12px; background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
+.shot-card input { width: 100%; }
+@media (min-width: 1081px) {
+  .workspace.with-assistant {
+    grid-template-areas: 'bin viewer assistant' 'divider divider assistant' 'desk desk assistant';
+    grid-template-columns: clamp(280px, 25%, 470px) minmax(0, 1fr) clamp(320px, 26%, 450px);
+  }
+}
+#assistantPanel {
+  grid-area: assistant; display: flex; flex-direction: column; min-height: 0;
+  border-left: 1px solid var(--line); background: var(--panel); overflow: auto;
+}
+#assistantPanel .surface-header .tool { width: 26px; height: 26px; min-height: 26px; }
+#assistantSettings { padding: 7px 14px; border-bottom: 1px solid var(--hairline); }
+#assistantSettings .stack { gap: 7px; padding: 8px 0; max-height: 25dvh; overflow: auto; }
+.skill-picker summary { cursor: pointer; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.skill-picker summary:hover { color: var(--accent); }
+#assistantTurns { flex: 1; min-height: 100px; padding: 16px; overflow: auto; }
+.assistant-empty { min-height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: start; gap: 10px; padding: 4px; }
+.assistant-empty h3 { font-size: 17px; }
+.assistant-empty .hint { margin-bottom: 8px; }
+.assistant-empty .button { font-weight: 500; }
+.verbatim, #roughCutRequirements { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; user-select: text; }
+.chat-user { margin-left: auto; width: fit-content; max-width: 90%; padding: 9px 12px; border-radius: 12px 12px 3px 12px; background: color-mix(in srgb, var(--suggested) 26%, var(--surface)); }
+.chat-reply { margin: 16px 0 24px; }
+.chat-reply .hint { color: var(--accent); margin-bottom: 6px; overflow-wrap: anywhere; }
+.chat-reply button { margin-top: 8px; }
+.assistant-bottom { display: grid; gap: 10px; border-top: 1px solid var(--line); padding: 12px; }
+.assistant-bottom .notice { max-height: 96px; overflow: auto; }
+.skill-picker { min-width: 0; }
+.skill-list { max-height: 24dvh; overflow: auto; padding: 8px; background: var(--inset); margin-top: 6px; border-radius: 8px; }
+.skill-list .check-label { margin-top: 7px; overflow-wrap: anywhere; }
+.skill-list details { margin-left: 21px; }
+.skill-picker .verbatim { font-size: 12px; margin: 6px 0; }
+#assistantForm { border: 1px solid var(--line); border-radius: 10px; background: var(--inset); overflow: hidden; }
+#assistantForm:focus-within { border-color: var(--accent); }
+#assistantInput { width: 100%; display: block; resize: vertical; min-height: 64px; max-height: 25dvh; outline: 0; border: 0; background: transparent; box-shadow: none; }
+.assistant-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+#assistantForm .assistant-row { padding: 4px 9px 9px; }
+#assistantForm label { font-size: 12px; color: var(--muted); }
+.assistant-actions button { flex: auto; }
+@media (max-width: 1080px) {
+  #assistantPanel { position: absolute; inset: 0 0 0 auto; grid-area: auto; width: min(365px, 100%); z-index: 6; box-shadow: -12px 0 24px #0004; }
+}
+@media (max-width: 740px) {
+  #assistantPanel { position: fixed; inset: var(--header-height) 0 var(--bottom-nav) auto; }
+}
+.assistant-model, .service-model-row { display: flex; align-items: center; gap: 8px; }
+.assistant-model { margin: 10px 12px 0; }
+.assistant-model select, .service-model-row > input { flex: 1; min-width: 0; text-overflow: ellipsis; }
+#assistantSettings > summary { font-size: 12px; color: var(--muted); cursor: pointer; }
+.service-row > div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.service-row + .service-row { border-top: 1px solid var(--hairline); }
+#modelProvider, #roughCutProvider { width: 100%; text-overflow: ellipsis; }
+#mcpConfig { font: 12px/1.5 var(--mono); width: 100%; }
+body[data-page="studio"] .dialog { color-scheme: dark; }
+.rough-cut-clip > div { overflow-wrap: anywhere; }

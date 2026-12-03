@@ -6,7 +6,7 @@ Provider 层是独立的 Rust 公共模块（`cutbot_harness::providers`），�
 
 - 统一的文本、图片、工具调用、JSON Schema、reasoning 和用量模型；
 - OpenAI Responses、OpenAI Chat Completions、Anthropic Messages、Gemini generateContent、Ollama chat 的实际 HTTP 协议映射；
-- OpenCode Go 的 System One 视觉 Decision 接口，用于为短视频选择剪辑方案；
+- OpenCode Go 的 DeepSeek Flash 用于工程对话和自主选段，另有 System One 视觉 Decision 接口用于候选快选。
 - Azure OpenAI 与 Vertex Gemini 的独立资源路径和鉴权；
 - AWS Bedrock Converse 可选原生 SDK 适配器；
 - Provider Registry、能力覆盖、按任务路由和显式 fallback；
@@ -15,7 +15,7 @@ Provider 层是独立的 Rust 公共模块（`cutbot_harness::providers`），�
 - HTTP API、CLI 和 Web 控制台入口；
 - 本地 Mock 合约测试，不需要真实付费账户。
 
-已用真实 OpenCode Go 账户和 `gemini-decision-1` 完成合成样片的粗剪联调。真实拍摄素材的剪辑质量待验收。 [验收记录](VERIFICATION.md#ai-粗剪联调)
+已用真实 OpenCode Go 账户和 `deepseek-v4.1-flash`、`gemini-decision-1` 完成合成样片的粗剪联调。真实拍摄素材的剪辑质量待验收。 [验收记录](VERIFICATION.md#ai-粗剪联调)
 
 ## 两种驾驶方式
 
@@ -28,7 +28,7 @@ CutBot 的模型接入分为两条路径，共用同一套工程状态与原生�
 
 ## 内置 Provider Catalog
 
-没有 `providers.toml` 时使用内置目录。通用 Provider 的模型 ID 由用户选择，OpenCode Go 粗剪使用适配器验证过的 Decision 模型范围。
+没有 `providers.toml` 时使用内置目录。OpenCode Go 有两个独立条目，工程对话只列出能生成文字的模型。
 
 | 协议 | Provider ID |
 |---|---|
@@ -38,6 +38,7 @@ CutBot 的模型接入分为两条路径，共用同一套工程状态与原生�
 | `azure-openai` | `azure-openai`（需填资源与 deployment） |
 | `vertex-gemini` | `vertex-gemini`（需填 project、location 与 OAuth token） |
 | `opencode-go-decision` | `opencode-go` |
+| `openai-compatible` | `opencode-go-chat` |
 | `bedrock-converse` | `aws-bedrock`（需 Cargo feature） |
 | `ollama` | `ollama` |
 | `openai-compatible` | `mistral`、`cohere`、`xai`、`deepseek`、`moonshot`、`zhipu`、`qwen`、`doubao`、`minimax`、`hunyuan`、`qianfan`、`stepfun`、`baichuan`、`yi`、`modelscope`、`openrouter`、`groq`、`together`、`fireworks`、`siliconflow`、`cerebras`、`sambanova`、`deepinfra`、`perplexity`、`github-models`、`nvidia-nim` |
@@ -81,9 +82,29 @@ allow_fallback = false
 
 `providers.toml` 存在时会替换内置目录，便于企业只暴露允许的 Provider。也可用 `CUTBOT_PROVIDERS_CONFIG=/path/config.toml` 指定其他文件。
 
-## 用 OpenCode Go 粗剪
+## 桌面设置
+
+在「偏好设置 → 模型服务」添加服务，填写接口地址和密钥，再列出可用的模型 ID。只有标为「可看图」的模型会出现在粗剪列表。这是用户对模型能力的声明。设置页不会自动检测、调用或切换到其他服务。
+
+桌面版可以增删服务和管理模型，不必重启。设置保存在数据目录的 `model-services.json`。在界面输入的密钥单独存放在系统用户配置目录的 `CutBot/credentials`，使用文件引用，Unix 权限为 0600，未加密。删除服务会移除这份密钥。移除从环境或配置文件导入的服务只会停用它，不会删除用户原有的凭据。已运行的其他客户端需要重启以读取新设置。浏览器版不开放服务写入接口。
+
+## 通过配置文件接入 OpenCode Go
 
 内置目录从启动进程的 `OPENCODE_GO_API_KEY` 环境变量读取 SecretRef。已有自定义配置时，可以增加对应条目，也可以使用一个位于工作区之外的私有密钥文件。
+
+```toml
+[[providers]]
+id = "opencode-go-chat"
+protocol = "openai-compatible"
+base_url = "https://opencode.ai/inference/go/openai/v1"
+default_model = "deepseek-v4.1-flash"
+api_key = { env = "OPENCODE_GO_API_KEY" }
+capabilities = { vision = true, tool_calling = false, structured_output = false }
+```
+
+重启后，在「AI 助手」和「AI 粗剪」里选择 `deepseek-v4.1-flash`。其他模型请在设置中单独声明能力。CutBot 使用自己的客户端名称，按工程对话或粗剪任务发送固定会话 ID。Go 主要面向编程助手，服务可用性以账户权限和平台规则为准。 [OpenCode Go 客户端要求](https://opencode.ai/docs/console/go/#where-can-i-use-it)
+
+## 兼容已有 Decision 调用
 
 ```toml
 [[providers]]
@@ -93,19 +114,19 @@ default_model = "gemini-decision-1"
 api_key = { env = "OPENCODE_GO_API_KEY" }
 ```
 
-打开工作台的「AI 粗剪」，上传 1–4 个 MP4 或 MOV 并填写要求。当前支持每段最多 90 秒、视频从零起点开始的单视频轨文件，每个文件可有一条音轨。选择「OpenCode Go」再点击「生成剪辑方案」，CutBot 会把要求、JPEG 截图和画面位置发给 Decision 接口。每段最多八张，保留均匀抽样并优先补取未覆盖的短镜头。检测画面变化失败时沿用均匀抽样。模型从合法候选中选择方案，例如单段选取或调换两段次序。该适配器接受 `gemini-decision-1` 和 `gpt-6-luna-decision`，真实账户验收使用前者。 [OpenCode Go Decision 接口](https://opencode.ai/docs/console/go/#decision-models)
+Decision 已从工作台的模型列表移除。原粗剪 API 仍可显式指定 `provider=opencode-go`。这条路径由模型从候选中选择方案。该适配器接受 `gemini-decision-1` 和 `gpt-6-luna-decision`，真实账户验收使用前者。 [OpenCode Go Decision 接口](https://opencode.ai/docs/console/go/#decision-models)
 
-检查方案预览，点击「确认并导出」后，FilmCraft 创建新工程，CutBot 回读片段与音轨并检查 H.264/AAC MP4。确认记录包含来源、基线 revision、所选帧范围和原生验收结果。方案进入待确认状态，关闭对话框后可以重新打开查看。
+检查方案预览，点击「确认并导出」后，FilmCraft 创建时间线，CutBot 回读片段与音轨并检查 H.264/AAC MP4。确认记录包含来源、基线 revision、技能版本及原文、所选帧范围和原生验收结果。
 
 ## 在工作台自主选段
 
-在「AI 粗剪」选择一个支持图片输入、标有「自主选段」的 Provider。模型先看用户要求和带帧号的截图，然后自己选择素材、剪切点与顺序。需要更多画面时，它可请求复看一次，最多四张。剪辑清单仍由 CutBot 校验，用户确认后才交给 FilmCraft 执行。一次「生成剪辑方案」最多发起两次模型请求。
+在「AI 粗剪」选择一个支持图片输入的模型。模型先看用户要求、已选技能和带帧号的截图，然后自己选择素材、剪切点与顺序。需要更多画面时，它可请求复看一次，最多四张。剪辑清单由 CutBot 校验，用户确认后才交给 FilmCraft 执行。一次「生成剪辑方案」最多发起两次模型请求。
 
 勾选「用本机 Whisper 转写对白」时，CutBot 会把带帧号的听写文字放进请求。临时转写音频和原始视频留在本机。该选项默认关闭，需要配置 `CUTBOT_WHISPER_CLI` 和 `CUTBOT_WHISPER_MODEL`。本机转写使用与字幕页相同的处理和并发限制。 [Whisper 设置](SUBTITLES.md)
 
 ## 交给外部 Agent
 
-同一流程也可交给外部 Agent。上传时选择「外部 Agent」，把显示的任务 ID 交给 Agent。它可以在本机执行以下操作。
+桌面从「协作与记录 → 交给 Codex」准备任务，把说明交给已连接的 [MCP 客户端](MCP.md)。独立 HTTP 服务也支持以下操作。
 
 - 读取 `GET /api/rough-cuts/{id}`，拿到估计镜头范围 `sources[].shots` 和已保存截图的位置 `sample_frames`。旧任务或检测失败的素材可能省略 `shots`。
 - 用 `GET /api/rough-cuts/{id}/samples/{source}/{frame}` 打开预选截图。用 `GET /api/rough-cuts/{id}/frames/{source}/{frame}` 复看素材内任意一帧。本机取帧不发起模型调用。

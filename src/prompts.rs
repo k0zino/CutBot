@@ -7,7 +7,41 @@ use crate::store::Store;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Purpose { Planning, Subtitles, General }
+pub enum Purpose { Planning, Subtitles, General, Skill }
+
+#[derive(Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct SkillRef {
+    pub id: Uuid,
+    pub revision: u64,
+}
+
+/// Never auto-include a library entry. Freeze exactly the revisions the user chose.
+pub async fn selected(store: &Store, refs: &[SkillRef]) -> anyhow::Result<Vec<Entry>> {
+    if refs.is_empty() { return Ok(Vec::new()); }
+    let entries = store.prompts().await?;
+    let mut result = Vec::<Entry>::new();
+    let mut size = 0;
+    for item in refs {
+        let entry = &entries[checked_index(&entries, item.id, item.revision)?];
+        size += entry.draft.body.len();
+        if !matches!(entry.draft.purpose, Purpose::Skill) || result.iter().any(|e| e.id == item.id)
+            || refs.len() > 4 || size > 16 * 1024 {
+            return Err(PromptError::Selection.into());
+        }
+        result.push(entry.clone());
+    }
+    Ok(result)
+}
+
+pub fn guidance(skills: &[Entry]) -> String {
+    if skills.is_empty() { return String::new(); }
+    let mut text = String::from("\n本次用户选用的剪辑经验。遇到冲突，以用户这次的具体要求为准。");
+    for item in skills {
+        text.push_str(&format!("\n【{}】\n{}", item.draft.title, item.draft.body));
+    }
+    text
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +61,8 @@ pub struct Entry {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PromptError {
+    #[error("请选择最多 4 项不同的剪辑技能，合计不超过 16 KiB。")]
+    Selection,
     #[error("提示词不存在，可能已被删除。")]
     Missing,
     #[error("提示词已更新到 R{current}。当前草稿未覆盖已保存内容。")]

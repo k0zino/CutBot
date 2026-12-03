@@ -59,6 +59,11 @@ impl Store {
         Self::locked(file.try_lock(), file)
     }
 
+    pub async fn lock_assistant(&self, id: Uuid) -> anyhow::Result<FileLock> {
+        let file = self.open_named_lock(&format!("projects/{id}/.assistant.lock")).await?;
+        Self::locked(file.try_lock(), file)
+    }
+
     async fn open_lock(&self) -> anyhow::Result<File> {
         self.open_named_lock(".cutbot-write.lock").await
     }

@@ -20,12 +20,21 @@ pub fn build(
     } else {
         Some(auth.api_key()?)
     };
-    let headers = match (azure, key) {
+    let mut headers = match (azure, key) {
         (true, Some(key)) => vec![("api-key".into(), key.into())],
         (false, Some(key)) => vec![("authorization".into(), format!("Bearer {key}"))],
         (false, None) => vec![],
         (true, None) => return Err(ProviderError::Authentication("Azure API key is not configured".into())),
     };
+    if config.base_url() == "https://opencode.ai/inference/go/openai/v1" {
+        if config.id == "opencode-go-chat" && Some(model) != config.default_model.as_deref() {
+            return Err(ProviderError::Capability("请为其他模型单独配置其支持的能力".into()));
+        }
+        headers.push(("user-agent".into(), concat!("CutBot/", env!("CARGO_PKG_VERSION")).into()));
+        let session = request.cache_key.as_deref().and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .unwrap_or_else(uuid::Uuid::new_v4);
+        headers.push(("x-opencode-session".into(), session.to_string()));
+    }
     let mut body = if responses {
         json!({
             "model": model,

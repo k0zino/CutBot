@@ -68,13 +68,15 @@ def main():
             listing = mcp.send('tools/list')
             tools = listing['result']['tools']
             names = {tool['name'] for tool in tools}
-            assert len(names) == len(tools) and len(tools) == 11, names
+            assert len(names) == len(tools) and len(tools) == 14, names
+            assert {'get_rough_cut', 'rough_cut_frame', 'propose_rough_cut'} <= names
             assert {'get_project_context', 'inspect_filmcraft_timeline', 'inspect_effectcraft_project', 'add_timeline_marker', 'sync_effectcraft', 'set_effectcraft_title'} <= names
             assert all(tool['inputSchema']['additionalProperties'] is False for tool in tools)
             assert all('readOnlyHint' in tool['annotations'] for tool in tools)
             for tool in tools:
                 if not tool['annotations']['readOnlyHint']:
-                    assert {'project_id', 'expected_revision'} <= set(tool['inputSchema']['required'])
+                    target = 'run_id' if tool['name'] == 'propose_rough_cut' else 'project_id'
+                    assert {target, 'expected_revision'} <= set(tool['inputSchema']['required'])
 
             context = mcp.call('get_project_context')
             assert context['isError'] is False
@@ -117,7 +119,9 @@ def main():
         finally:
             mcp.close()
 
-    data = ROOT / 'data'
+    # The user's current project may be a blank draft or have no EffectCraft comp.
+    # verify-demo.py creates this isolated project with both native engines.
+    data = ROOT / '.cache' / 'acceptance' / 'cinematic'
     if (data / 'current-project').is_file():
         mcp = Mcp(data)
         try:
@@ -141,10 +145,10 @@ def main():
     print(json.dumps({
         'pass': True,
         'protocol_version': '2025-06-18 / 2025-11-25',
-        'tools': 11,
+        'tools': 14,
         'isolated_context': True,
         'real_native_inspection': (data / 'current-project').is_file(),
-        'write_tools_require_project_and_revision': True,
+        'write_tools_require_target_and_revision': True,
         'secret_fields_exposed': False,
     }, indent=2))
 

@@ -67,6 +67,8 @@ pub struct Evidence {
     expected_revision: u64,
     name: String,
     brief: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skills: Vec<crate::prompts::Entry>,
     frame_rate: RationalRate,
     sources: Vec<Source>,
     created_at: DateTime<Utc>,
@@ -239,6 +241,7 @@ pub async fn plan(state: &AppState, mut form: Multipart) -> anyhow::Result<Run> 
     let mut provider = None;
     let mut model = None;
     let mut dialogue = None;
+    let mut skills = None;
     let mut bin = None;
     let mut sources = Vec::new();
     let mut uploaded = 0;
@@ -248,6 +251,7 @@ pub async fn plan(state: &AppState, mut form: Multipart) -> anyhow::Result<Run> 
         let (slot, limit) = match field.name() {
             Some("name") => (&mut name, 480),
             Some("bin") => (&mut bin, 1024),
+            Some("skills") => (&mut skills, 1024),
             Some("brief") => (&mut brief, 4_000),
             Some("provider") => (&mut provider, 64),
             Some("model") => (&mut model, 200),
@@ -297,14 +301,19 @@ pub async fn plan(state: &AppState, mut form: Multipart) -> anyhow::Result<Run> 
         .ok_or(RoughCutError::Input("请输入工程名称"))?;
     let brief = brief.filter(|s| !s.is_empty()).ok_or(RoughCutError::Input("请输入剪辑要求"))?;
     let provider = provider.filter(|provider| !provider.is_empty());
+    let refs: Vec<crate::prompts::SkillRef> = serde_json::from_str(skills.as_deref().unwrap_or("[]"))
+        .map_err(|_| RoughCutError::Input("无效的技能选择"))?;
+    let skills = crate::prompts::selected(&state.store, &refs).await?;
     let include_dialogue = match dialogue.as_deref() {
         None => false,
         Some("yes") if provider.is_some() => true,
         Some("yes") => return Err(RoughCutError::Input("使用对白需要在 CutBot 中选择模型").into()),
         Some(_) => return Err(RoughCutError::Input("无效的对白设置").into()),
     };
+    let mut origin = None;
     let draft = if let Some(bin) = bin {
-        let selection = serde_json::from_str(&bin).map_err(|_| RoughCutError::Input("无效的素材选择"))?;
+        let selection: BinSelection = serde_json::from_str(&bin).map_err(|_| RoughCutError::Input("无效的素材选择"))?;
+        origin = Some((selection.project_id, selection.expected_revision));
         from_bin(state, work.path(), selection, &mut sources).await?
     } else { None };
     if sources.is_empty() {
@@ -326,7 +335,7 @@ pub async fn plan(state: &AppState, mut form: Multipart) -> anyhow::Result<Run> 
         schema_version: 1, run_id: Uuid::new_v4(), name: draft.as_ref().map_or(name, |p| p.name.clone()),
         draft_id: draft.as_ref().map(|p| p.id),
         expected_revision: draft.map_or(BASE_REVISION, |p| p.revision),
-        brief, frame_rate: RATE, sources, created_at: Utc::now(),
+        brief, skills, frame_rate: RATE, sources, created_at: Utc::now(),
     };
     let id = evidence.run_id;
     let path = work.path().join("evidence.json");
@@ -344,7 +353,27 @@ pub async fn plan(state: &AppState, mut form: Multipart) -> anyhow::Result<Run> 
         None => return Err(RoughCutError::Capability.into()),
     };
     fs::rename(work.path(), root.join(id.to_string())).await?;
+    if let Some((project, revision)) = origin {
+        let path = pending_path(state, project, matches!(run, Run::AwaitingProposal { .. }));
+        atomic_json(&path, &(id, revision)).await?;
+    }
     Ok(run)
+}
+
+fn pending_path(state: &AppState, project: Uuid, external: bool) -> PathBuf {
+    state.store.project_dir(project).join(if external { "pending-external.json" } else { "pending-cut.json" })
+}
+
+/// A desktop restart changes the local origin. Resume from the project, not browser storage.
+pub async fn pending(state: &AppState, project: Uuid, external: bool) -> anyhow::Result<Option<Run>> {
+    let current = state.store.project(project).await?;
+    let path = pending_path(state, project, external);
+    let Some((id, revision)): Option<(Uuid, u64)> = crate::store::read_json_or_default(&path).await? else { return Ok(None) };
+    if revision != current.revision { return Ok(None); }
+    match get(state, id).await? {
+        Run::Verified { .. } => Ok(None),
+        run => Ok(Some(run)),
+    }
 }
 
 async fn model_plan(
@@ -359,13 +388,14 @@ async fn model_plan(
         max_provider_calls: if decision { 1 } else { 2 },
         ..RunBudget::single_call(1_024)
     };
-    let session = state.providers.session(&provider, budget).map_err(RoughCutError::Provider)?;
+    let session = state.providers().session(&provider, budget).map_err(RoughCutError::Provider)?;
     let model = model.filter(|model| !model.is_empty()).or(status.default_model)
         .ok_or(RoughCutError::Input("请输入支持图片输入的模型 ID"))?;
     if !session.capabilities().vision || (decision && !supports_decision_vision(&model)) {
         return Err(RoughCutError::Capability.into());
     }
-    let mut message = Message::user(format!("用户的剪辑要求\n{}", evidence.brief));
+    let mut message = Message::user(format!("用户的剪辑要求\n{}{}", evidence.brief,
+        crate::prompts::guidance(&evidence.skills)));
     if include_dialogue && evidence.sources.iter().any(|source| source.has_audio) {
         let dialogue = transcribe_sources(state, directory, &evidence.sources).await?;
         message.content.push(ContentBlock::Text { text: dialogue });
@@ -385,6 +415,7 @@ async fn model_plan(
         }
     }
     let mut request = ModelRequest::prompt(model, "");
+    request.cache_key = Some(evidence.run_id.to_string());
     if status.protocol == Protocol::Ollama {
         request.reasoning = Some(Default::default());
     }
@@ -853,7 +884,7 @@ pub async fn apply(state: &AppState, id: Uuid, expected_revision: u64, confirmed
     };
     let summary = format!("人工确认后剪辑 {} 个选段，原生工程和 MP4 已验收", plan.clips.len());
     let payload = json!({"run_id":id, "expected_revision":expected_revision, "confirmed_by":Actor::Human,
-        "planner":plan.planner, "clips":plan.clips, "result":staged.verified});
+        "planner":plan.planner, "skills":evidence.skills, "clips":plan.clips, "result":staged.verified});
     let published = if evidence.draft_id.is_some() {
         state.store.record_with_replacements(manifest, Actor::Ai, KIND, summary, payload, &[]).await?;
         state.store.project(project_id).await?
