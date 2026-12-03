@@ -151,11 +151,16 @@ class ModelFixture(BaseHTTPRequestHandler):
     calls = 0
     planner_calls = 0
     assistant_calls = 0
+    truncated_calls = 0
 
     def do_POST(self):
         try:
             request_body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            if self.path == '/planner/v1/chat/completions':
+            if self.path == '/planner/v1/chat/completions' and '截断测试' in json.dumps(request_body, ensure_ascii=False):
+                type(self).truncated_calls += 1
+                assert request_body['max_tokens'] == 3072
+                response = {'choices': [{'message': {'content': 'LOOK 1:15'}, 'finish_reason': 'length'}]}
+            elif self.path == '/planner/v1/chat/completions':
                 reply = self.plan_reply(request_body)
                 response = {'choices': [{'message': {'content': reply}}],
                             'usage': {'prompt_tokens': 45, 'completion_tokens': 8}}
@@ -417,6 +422,8 @@ capabilities = {{ vision = true, structured_output = false, tool_calling = false
                 else:
                     raise RuntimeError('CutBot did not start')
                 if not live:
+                    truncated = begin(origin, sources, 'fixture-planner', '截断测试', status=422)
+                    assert truncated['code'] == 'rough_cut_truncated' and ModelFixture.truncated_calls == 1
                     external = begin(origin, sources, '')
                     assert external['status'] == 'awaiting_proposal' and ModelFixture.calls == 0
                     endpoint = f'/api/rough-cuts/{external["run_id"]}'

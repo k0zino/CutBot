@@ -44,6 +44,14 @@ python3 scripts/verify-subtitles.py
 
 ## AI 粗剪联调
 
+### 30 秒实拍短片《夜航》（2026-12-04）
+
+- Codex 从国际空间站拍摄的 [Walking On Air](https://commons.wikimedia.org/wiki/File:Walking_On_Air.webm) 和 [NEOWISE](https://commons.wikimedia.org/wiki/File:NEOWISE_from_the_International_space_station.webm) 中预先整理了四段视频，指定从雷暴和城市灯火过渡到极光与晨光，全片正好 30 秒。
+- 通过 CutBot 的本机接口调用 OpenCode Go 的 `deepseek-v4.1-flash`。第一份方案未通过校验，时间线没变，旧报错无法确定原因。提高输出上限后，用同一要求重新发起请求。第二次生成了有效方案，用了 1,334 个输出 token，超过旧上限 1,024。
+- 模型看截图后选了四段，按 30 fps 计，分别是素材 4 的第 0–179 帧、素材 3 的第 60–239 帧、素材 1 的第 40–309 帧、素材 2 的第 90–359 帧。确认后从 FilmCraft 回读，切点吻合。
+- Codex 另做中文片名、说明文字和立体声配乐，通过 FilmCraft CLI 加到独立轨道，再让 CutBot 刷新导出。工作台的「AI 粗剪」没有自动完成这些步骤。
+- 分享版 MP4 为 1280 × 720，画面和声音均为 30.000 秒。解码后把全部 900 帧缩小，与工程导出逐帧比对。第 6、12、21 秒切换前后的画面与选段相符，音频与原配乐对齐。此例没有口播。
+
 ### 桌面工作流复测（2026-12-04）
 
 - 在空白的 Linux 桌面配置中添加 OpenCode Go，测试了管理模型、切换模型和删除服务。文字模型只在聊天中可选。测试时将凭据目录放在临时内存盘，服务删除后清理测试环境。

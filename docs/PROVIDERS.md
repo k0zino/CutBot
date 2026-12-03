@@ -15,7 +15,7 @@ Provider 层是独立的 Rust 公共模块（`cutbot_harness::providers`），�
 - HTTP API、CLI 和 Web 控制台入口；
 - 本地 Mock 合约测试，不需要真实付费账户。
 
-已用真实 OpenCode Go 账户和 `deepseek-v4.1-flash`、`gemini-decision-1` 完成合成样片的粗剪联调。真实拍摄素材的剪辑质量待验收。 [验收记录](VERIFICATION.md#ai-粗剪联调)
+已用真实 OpenCode Go 账户和 `deepseek-v4.1-flash`、`gemini-decision-1` 完成合成样片的粗剪联调。另用 Flash 从四段预先整理的空间站实拍视频中选段，剪出 30 秒短片。 [验收记录](VERIFICATION.md#ai-粗剪联调)
 
 ## 两种驾驶方式
 
@@ -121,6 +121,8 @@ Decision 已从工作台的模型列表移除。原粗剪 API 仍可显式指定
 ## 在工作台自主选段
 
 在「AI 粗剪」选择一个支持图片输入的模型。模型先看用户要求、已选技能和带帧号的截图，然后自己选择素材、剪切点与顺序。需要更多画面时，它可请求复看一次，最多四张。剪辑清单由 CutBot 校验，用户确认后才交给 FilmCraft 执行。一次「生成剪辑方案」最多发起两次模型请求。
+
+有些模型会把思考过程算在输出额度里。对配置中声明支持推理的模型，每次请求的输出上限随素材数量增加，从一段的 1,024 token 到四段的 4,096 token，实际费用取决于服务商和用量。如果服务商报告输出被截断，CutBot 会停止，不会修改时间线或自动重试。
 
 勾选「用本机 Whisper 转写对白」时，CutBot 会把带帧号的听写文字放进请求。临时转写音频和原始视频留在本机。该选项默认关闭，需要配置 `CUTBOT_WHISPER_CLI` 和 `CUTBOT_WHISPER_MODEL`。本机转写使用与字幕页相同的处理和并发限制。 [Whisper 设置](SUBTITLES.md)
 

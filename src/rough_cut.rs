@@ -42,6 +42,10 @@ pub enum RoughCutError {
     Capability,
     #[error("模型没有返回有效的选段方案")]
     InvalidPlan,
+    #[error("模型达到输出上限，没能写完剪辑方案。可简化要求后重新生成，时间线未修改。")]
+    Truncated,
+    #[error("选段超出素材范围、起止顺序有误，或全片超过 90 秒。请重新规划切点。")]
+    InvalidRange,
     #[error("模型请求复看的帧格式无效或超出素材范围")]
     InvalidReview,
     #[error("没有找到该剪辑方案")]
@@ -384,9 +388,14 @@ async fn model_plan(
         .find(|status| status.id == provider && status.configured && status.adapter_available)
         .ok_or(RoughCutError::Capability)?;
     let decision = status.protocol == Protocol::OpenCodeGoDecision;
+    // Several reasoning models charge their planning tokens against the output
+    // limit. Leave room for the actual cut list without adding automatic retries.
+    let output_limit = if !decision && status.capabilities.reasoning {
+        1024 * evidence.sources.len() as u32
+    } else { 1024 };
     let budget = RunBudget {
         max_provider_calls: if decision { 1 } else { 2 },
-        ..RunBudget::single_call(1_024)
+        ..RunBudget::single_call(output_limit)
     };
     let session = state.providers().session(&provider, budget).map_err(RoughCutError::Provider)?;
     let model = model.filter(|model| !model.is_empty()).or(status.default_model)
@@ -465,10 +474,18 @@ fn attach_frame(message: &mut Message, label: String, jpeg: Vec<u8>) {
     }));
 }
 
-fn response_payload(response: &ModelResponse) -> Result<Value, RoughCutError> {
+fn check_reply(response: &ModelResponse) -> Result<(), RoughCutError> {
+    if matches!(response.finish_reason.as_deref(), Some("length" | "max_tokens" | "MAX_TOKENS")) {
+        return Err(RoughCutError::Truncated);
+    }
     if !response.tool_calls.is_empty() {
         return Err(RoughCutError::InvalidPlan);
     }
+    Ok(())
+}
+
+fn response_payload(response: &ModelResponse) -> Result<Value, RoughCutError> {
+    check_reply(response)?;
     response.structured_payload().map_err(|_| RoughCutError::InvalidPlan)
 }
 
@@ -505,9 +522,7 @@ async fn plan_with_review(
     mut request: ModelRequest,
 ) -> anyhow::Result<(Vec<Segment>, ModelResponse, Vec<FrameRef>)> {
     let first = session.generate(request.clone()).await.map_err(RoughCutError::Provider)?;
-    if !first.tool_calls.is_empty() {
-        return Err(RoughCutError::InvalidPlan.into());
-    }
+    check_reply(&first)?;
     let Some(frames) = parse_review(&first.text, sources)? else {
         let clips = serde_json::from_value::<Selection>(response_payload(&first)?)
             .map_err(|_| RoughCutError::InvalidPlan)?.clips;
@@ -672,12 +687,12 @@ fn validate_clips(clips: &[Segment], sources: &[Source]) -> anyhow::Result<i64> 
         if clip.in_frame < 0 || clip.in_frame >= clip.out_frame || clip.out_frame > source.frames
             || clip.out_frame > max_frames
         {
-            return Err(RoughCutError::InvalidPlan.into());
+            return Err(RoughCutError::InvalidRange.into());
         }
         total += clip.out_frame - clip.in_frame;
     }
     if total > max_frames {
-        return Err(RoughCutError::InvalidPlan.into());
+        return Err(RoughCutError::InvalidRange.into());
     }
     Ok(total)
 }

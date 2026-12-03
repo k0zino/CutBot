@@ -786,7 +786,8 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
             let (status, code) = match rough_cut {
                 RoughCutError::Input(_) => (StatusCode::BAD_REQUEST, "rough_cut_input"),
                 RoughCutError::Capability => (StatusCode::BAD_REQUEST, "rough_cut_capability"),
-                RoughCutError::InvalidPlan => (StatusCode::UNPROCESSABLE_ENTITY, "rough_cut_invalid_plan"),
+                RoughCutError::InvalidPlan | RoughCutError::InvalidRange => (StatusCode::UNPROCESSABLE_ENTITY, "rough_cut_invalid_plan"),
+                RoughCutError::Truncated => (StatusCode::UNPROCESSABLE_ENTITY, "rough_cut_truncated"),
                 RoughCutError::InvalidReview => (StatusCode::UNPROCESSABLE_ENTITY, "rough_cut_invalid_review"),
                 RoughCutError::Missing => (StatusCode::NOT_FOUND, "rough_cut_missing"),
                 RoughCutError::Confirmation => (StatusCode::CONFLICT, "rough_cut_confirmation_required"),
