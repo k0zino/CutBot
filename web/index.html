@@ -42,13 +42,13 @@
     <header class="toolbar">
       <div class="headerbar">
         <div class="header-start">
-          <a class="brand" href="#studio" aria-label="CutBot 工作台"><svg class="icon" aria-hidden="true"><use href="#i-cutbot"/></svg><strong>CutBot</strong></a>
-          <button type="button" class="button secondary new-project" data-compose disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建样片</button>
+          <a class="brand" href="#projects" aria-label="CutBot 工程首页"><svg class="icon" aria-hidden="true"><use href="#i-cutbot"/></svg><strong>CutBot</strong></a>
+          <a class="button compact text-button back-projects" href="#projects">‹ 所有工程</a>
         </div>
         <nav class="navigation" aria-label="页面">
-          <a data-page="studio" href="#studio" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg>工作台</a>
+          <a data-page="studio" href="#studio"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg>剪辑</a>
           <a data-page="subtitles" href="#subtitles"><svg class="icon" aria-hidden="true"><use href="#i-subtitles"/></svg>字幕</a>
-          <a data-page="library" href="#library"><svg class="icon" aria-hidden="true"><use href="#i-library"/></svg>素材库</a>
+          <a data-page="library" href="#library"><svg class="icon" aria-hidden="true"><use href="#i-music"/></svg>音频库</a>
           <a data-page="prompts" href="#prompts"><svg class="icon" aria-hidden="true"><use href="#i-text"/></svg>提示词</a>
         </nav>
         <div class="header-end">
@@ -60,28 +60,60 @@
     </header>
 
     <main class="content">
-      <section id="studioPage" aria-label="工作台">
-        <aside class="project-bin" aria-labelledby="projectBinTitle">
-          <header class="surface-header"><h2 id="projectBinTitle">工程</h2><span id="projectCount" class="technical">0</span></header>
-          <div class="project-list" id="projectList"></div>
-        </aside>
+      <section id="projectsPage" aria-labelledby="projectsTitle">
+        <header class="projects-heading">
+          <h1 id="projectsTitle">我的工程 <span id="projectCount"></span></h1>
+          <button class="button secondary" type="button" data-compose disabled>新建样片</button>
+          <button class="button primary" type="button" id="newProject" data-lock disabled><svg class="icon"><use href="#i-plus"/></svg>新建工程</button>
+        </header>
+        <div class="projects-tools">
+          <label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="projectSearch" type="search" placeholder="搜索工程" aria-label="搜索工程"></label>
+          <select id="projectSort" aria-label="工程排序"><option value="date">最近修改</option><option value="name">按名称</option></select>
+        </div>
+        <p id="projectsStatus" class="notice" role="status" hidden></p>
+        <div class="project-list" id="projectList"></div>
+      </section>
+      <section id="studioPage" aria-label="工作台" hidden>
         <div class="studio-main">
           <header class="project-bar">
             <h1 id="activeTitle">工作台</h1>
             <p id="projectDetails">正在读取本机工程…</p>
             <span class="technical" id="projectRevision" hidden></span>
-            <label class="mobile-project" id="projectPicker" hidden>切换工程<select id="reviewProjectSelect" data-lock></select></label>
+            <button id="toggleInspector" class="button compact text-button" aria-expanded="false" aria-controls="projectInspector">工程记录</button>
+            <a id="saveExport" class="button compact secondary" download="final.mp4" hidden><svg class="icon"><use href="#i-download"/></svg>保存 MP4</a>
           </header>
           <p id="studioStatus" class="notice" role="status" hidden></p>
           <div class="empty-workspace" id="emptyProject" hidden>
             <h2>没有可预览的工程</h2>
-            <p id="emptyProjectHint">用标题栏的「新建样片」开始。</p>
+            <a href="#projects" class="button primary">选择工程</a>
           </div>
 
           <div class="workspace" id="projectView" hidden>
-            <section class="viewer" aria-label="预览监视器">
+            <section id="mediaBin" aria-labelledby="binTitle">
+              <header class="surface-header">
+                <h2 id="binTitle">素材库 <span id="binCount"></span></h2>
+                <button id="importMedia" class="button compact secondary" type="button" data-lock><svg class="icon"><use href="#i-plus"/></svg>导入素材</button>
+                <input type="file" id="binFiles" multiple hidden accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,.m4v,.webm,.mkv,.mp3,.wav,.flac,.m4a,.ogg,.aac,.opus">
+              </header>
+              <div class="bin-tools">
+                <label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="binSearch" type="search" placeholder="搜索素材" aria-label="搜索素材"></label>
+                <select id="binFilter" aria-label="筛选素材"><option value="">全部</option><option value="video">视频</option><option value="image">图片</option><option value="audio">音频</option></select>
+              </div>
+              <p id="binStatus" class="notice" role="status" hidden></p>
+              <button id="binEmpty" type="button" data-lock>
+                <svg class="icon"><use href="#i-upload"/></svg><strong>拖入或点击导入</strong><span>视频、图片、音频 · 可多选</span>
+              </button>
+              <div id="binGrid" class="bin-grid"></div>
+              <footer id="binSelection" hidden><span></span><button class="button compact text-button" id="clearSelection" data-lock>取消选择</button></footer>
+            </section>
+            <section id="sourceViewer" class="viewer" aria-label="素材预览" hidden>
+              <header class="surface-header"><h2 id="sourceTitle">素材预览</h2><button id="returnTimeline" type="button" class="button compact secondary">返回成片</button></header>
+              <div class="monitor" id="sourceMonitor"></div>
+              <p id="sourceFacts" hidden></p>
+            </section>
+            <section class="viewer" id="timelineViewer" aria-label="预览监视器">
               <header class="surface-header monitor-header">
-                <h2 id="exportLabel">导出 MP4</h2>
+                <h2 id="exportLabel">成片预览</h2>
                 <div id="monitorSources" class="monitor-sources line-tabs" role="group" aria-label="监视器来源" hidden>
                   <button id="exportSource" type="button" aria-pressed="true">导出 MP4</button>
                   <button id="liveSource" type="button" aria-pressed="false" data-lock title="让 FilmCraft 打开预览副本，镜像它的 Program 面板">FilmCraft 会话</button>
@@ -119,6 +151,11 @@
                 </div>
               </header>
               <p id="nativeStatus" class="notice" role="status" hidden></p>
+              <div id="blankTimeline" hidden>
+                <svg class="icon"><use href="#i-film"/></svg>
+                <p>从素材库选取视频，生成第一版时间线</p>
+                <button id="startCut" type="button" class="button secondary" data-lock>AI 粗剪</button>
+              </div>
               <div id="filmDesk" class="desk-view">
                 <p class="desk-meta" id="timelineMeta">已保存的时间线</p>
                 <div id="timeline" class="timeline-scroll" role="group" aria-label="FilmCraft 原生轨道与标记"></div>
@@ -142,7 +179,7 @@
               </div>
             </section>
 
-            <aside class="inspector" aria-label="协作与原生文件">
+            <aside id="projectInspector" class="inspector" aria-label="协作与原生文件" hidden>
               <section class="activity-panel">
                 <header class="surface-header"><h2>协作记录</h2><button id="followChanges" type="button" class="button compact follow" role="switch" aria-checked="true" title="只读取当前工程已提交的改动，不调用模型">自动刷新<span class="switch-track" aria-hidden="true"></span></button></header>
                 <div class="activity-filters line-tabs" role="group" aria-label="筛选操作来源"><button type="button" data-actor="all" aria-pressed="true">全部</button><button type="button" data-actor="ai" aria-pressed="false">Agent</button><button type="button" data-actor="human" aria-pressed="false">人工</button></div>
@@ -159,9 +196,9 @@
         </div>
       </section>
 
-        <section id="libraryPage" aria-label="素材库" hidden>
+        <section id="libraryPage" aria-label="音频库" hidden>
           <header class="page-heading">
-            <h1>素材库</h1>
+            <h1>共享音频库</h1>
             <button type="button" id="openImport" class="button secondary" data-lock disabled><svg class="icon"><use href="#i-upload"/></svg>导入音频</button>
           </header>
           <p id="libraryStatus" class="notice" role="status" hidden></p>
@@ -300,6 +337,17 @@
     </main>
   </div>
 
+  <dialog id="newProjectDialog" class="dialog" aria-labelledby="newProjectHeading">
+    <header class="dialog-header"><h2 id="newProjectHeading">新建工程</h2><button type="button" class="tool" data-close="newProjectDialog" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <form id="newProjectForm">
+      <div class="dialog-body stack">
+        <label>工程名称<input id="blankName" autofocus maxlength="120" required></label>
+        <p id="newProjectStatus" class="notice" role="status" hidden></p>
+      </div>
+      <footer class="dialog-footer"><button type="submit" class="button primary" data-lock>创建并打开</button></footer>
+    </form>
+  </dialog>
+
   <dialog id="markerDialog" class="dialog" aria-labelledby="markerTitle">
     <header class="dialog-header"><h2 id="markerTitle">添加标记</h2><button type="button" data-close="markerDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
     <form id="markerForm">
@@ -364,9 +412,9 @@
     <header class="dialog-header"><h2 id="roughCutHeading">AI 粗剪</h2><button type="button" data-close="roughCutDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
     <form id="roughCutForm">
       <div class="dialog-body stack">
-        <label>工程名称<input name="name" id="roughCutName" maxlength="120" required></label>
-        <label>视频素材<input type="file" name="clips" id="roughCutFiles" accept=".mp4,.mov" multiple required></label>
-        <p class="hint">最多 4 段 MP4 / MOV，每段不超过 90 秒。CutBot 会在画面明显变化的地方补取截图。软件内调用会发送剪辑要求、截图和画面位置。</p>
+        <label><span id="roughCutDestination">工程名称</span><input name="name" id="roughCutName" maxlength="120" required></label>
+        <div id="roughCutAssets" class="cut-assets" role="group" aria-label="选择视频"></div>
+        <p class="hint">选择 1 至 4 段 MP4 / MOV，每段最多 90 秒，合计 256 MiB。使用软件内的模型时会发送剪辑要求、截图和画面位置。</p>
         <label>剪辑要求<textarea name="brief" id="roughCutBrief" maxlength="4000" rows="3" required placeholder="例如：用全景建立场景，然后切到人物特写。"></textarea></label>
         <div class="field-row">
           <label>规划方式<select name="provider" id="roughCutProvider"></select></label>

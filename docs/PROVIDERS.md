@@ -109,7 +109,7 @@ api_key = { env = "OPENCODE_GO_API_KEY" }
 
 - 读取 `GET /api/rough-cuts/{id}`，拿到估计镜头范围 `sources[].shots` 和已保存截图的位置 `sample_frames`。旧任务或检测失败的素材可能省略 `shots`。
 - 用 `GET /api/rough-cuts/{id}/samples/{source}/{frame}` 打开预选截图。用 `GET /api/rough-cuts/{id}/frames/{source}/{frame}` 复看素材内任意一帧。本机取帧不发起模型调用。
-- 用 `POST /api/rough-cuts/{id}/proposal` 提交正文 `{"expected_revision":1,"clips":[{"source":1,"in_frame":15,"out_frame":60}]}`。素材号从 1 开始，帧号按 30 fps 从 0 开始，结束帧为开区间。回到工作台「刷新方案」并确认导出。
+- 用 `POST /api/rough-cuts/{id}/proposal` 提交正文，例如 `{"expected_revision":3,"clips":[{"source":1,"in_frame":15,"out_frame":60}]}`。`expected_revision` 必须使用任务返回的版本号。素材号从 1 开始，帧号按 30 fps 从 0 开始，结束帧为开区间。回到工作台「刷新方案」并确认导出。
 
 ## 能力协商
 

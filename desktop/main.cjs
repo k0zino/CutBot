@@ -57,7 +57,6 @@ async function createWindow({ origin, key }) {
   // as the view switcher. The renderer reserves their area via the overlay CSS env vars.
   const useHeaderbar = process.platform === 'linux';
   // Keep in sync with --header-height and --chrome in web/styles.css.
-  const headerOverlay = () => ({ height: 50, color: nativeTheme.shouldUseDarkColors ? '#303030' : '#ebebeb' });
   const contents = new BrowserWindow({
     title: 'CutBot',
     width: 1440,
@@ -65,8 +64,8 @@ async function createWindow({ origin, key }) {
     minWidth: 780,
     minHeight: 610,
     show: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#242424' : '#fafafa',
-    ...(useHeaderbar ? { titleBarStyle: 'hidden', titleBarOverlay: headerOverlay() } : {}),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#15171c' : '#f6f7fa',
+    ...(useHeaderbar ? { titleBarStyle: 'hidden', titleBarOverlay: { height: 50, color: '#202329', symbolColor: '#f4f4f4' } } : {}),
     icon: path.join(__dirname, 'app-icon.png'),
     webPreferences: {
       session: renderer,
@@ -87,10 +86,7 @@ async function createWindow({ origin, key }) {
   contents.webContents.on('will-frame-navigate', limitNavigation);
   contents.webContents.on('will-redirect', limitNavigation);
   contents.once('ready-to-show', () => contents.show());
-  const syncHeader = () => contents.setTitleBarOverlay(headerOverlay());
-  if (useHeaderbar) nativeTheme.on('updated', syncHeader);
   contents.once('closed', () => {
-    if (useHeaderbar) nativeTheme.off('updated', syncHeader);
     window = undefined;
   });
   return contents;

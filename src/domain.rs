@@ -129,6 +129,10 @@ pub struct ProjectSummary {
     pub id: Uuid,
     pub name: String,
     pub revision: u64,
+    pub status: ProjectStatus,
+    pub updated_at: DateTime<Utc>,
+    pub duration_ticks: i64,
+    pub thumbnail: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -170,6 +174,11 @@ impl StateError {
 }
 
 impl ProjectManifest {
+    pub fn is_blank(&self) -> bool {
+        self.status == ProjectStatus::Draft && self.preset_id == "blank"
+            && self.native.filmcraft.is_none() && self.native.effectcraft.is_none()
+    }
+
     pub fn artifact(&self, role: &str) -> Option<&Artifact> {
         self.artifacts.iter().find(|artifact| artifact.role == role)
             .or_else(|| match role {

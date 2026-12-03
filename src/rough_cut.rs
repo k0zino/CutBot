@@ -62,6 +62,8 @@ pub enum RoughCutError {
 pub struct Evidence {
     schema_version: u32,
     run_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    draft_id: Option<Uuid>,
     expected_revision: u64,
     name: String,
     brief: String,
@@ -168,6 +170,64 @@ fn extension(name: &str) -> Option<&'static str> {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BinSelection {
+    project_id: Uuid,
+    expected_revision: u64,
+    roles: Vec<String>,
+}
+
+async fn inspect_source(state: &AppState, path: &Path, name: String, ext: &str, sha256: String) -> anyhow::Result<Source> {
+    let info = rough_cut_media::probe(&state.config, path, false).await
+        .map_err(|_| RoughCutError::Input("无法读取视频，请使用时长不超过 90 秒的 MP4 或 MOV"))?;
+    Ok(Source {
+        name, extension: ext.into(), sha256, frames: info.frames, has_audio: info.has_audio,
+        sample_frames: Vec::new(), shots: Vec::new(),
+    })
+}
+
+// Take the same immutable snapshot as a direct upload, without sending the files back
+// through the browser. A finished project is always cut into a separate project.
+async fn from_bin(
+    state: &AppState, dir: &Path, selection: BinSelection, sources: &mut Vec<Source>,
+) -> anyhow::Result<Option<ProjectManifest>> {
+    if !sources.is_empty() || !(1..=MAX_SOURCES).contains(&selection.roles.len()) {
+        return Err(RoughCutError::Input("请从工程素材库选择 1 至 4 个视频").into());
+    }
+    let _read = state.store.lock_reads().await?;
+    let project = state.store.project(selection.project_id).await?;
+    check_revision(project.id, selection.expected_revision, project.revision)?;
+    if !project.is_blank() && project.status != ProjectStatus::Ready {
+        return Err(StateError::ProjectNotReady(project.id).into());
+    }
+    let mut remaining = MAX_UPLOAD as u64;
+    for (i, role) in selection.roles.iter().enumerate() {
+        let item = project.artifact(role).filter(|_| crate::project_media::is_source(role))
+            .ok_or(RoughCutError::Input("工程中找不到所选素材"))?;
+        if selection.roles[..i].contains(role) {
+            return Err(RoughCutError::Input("请勿重复选择同一素材").into());
+        }
+        let name = item.metadata.get("name").cloned()
+            .unwrap_or_else(|| item.path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        let ext = extension(&name).ok_or(RoughCutError::Input("粗剪支持 MP4 和 MOV 视频"))?;
+        let meta = fs::symlink_metadata(&item.path).await?;
+        if !meta.is_file() || meta.len() > remaining {
+            return Err(RoughCutError::Input("视频不可读取或所选视频合计超过 256 MiB").into());
+        }
+        let path = source_path(dir, i + 1, ext);
+        let size = fs::copy(&item.path, &path).await?;
+        if size != meta.len() { return Err(RoughCutError::SourceChanged.into()); }
+        remaining -= size;
+        let sha256 = verified_hash(&path).await?;
+        if role.strip_prefix("asset_").is_some_and(|hash| hash != sha256) {
+            return Err(RoughCutError::SourceChanged.into());
+        }
+        sources.push(inspect_source(state, &path, name, ext, sha256).await?);
+    }
+    Ok(project.is_blank().then_some(project))
+}
+
 pub async fn plan(state: &AppState, mut form: Multipart) -> anyhow::Result<Run> {
     state.config.filmcraft_cli()?;
     let _guard = state.store.lock_rough_cut_plans().await?;
@@ -179,13 +239,15 @@ pub async fn plan(state: &AppState, mut form: Multipart) -> anyhow::Result<Run> 
     let mut provider = None;
     let mut model = None;
     let mut dialogue = None;
+    let mut bin = None;
     let mut sources = Vec::new();
     let mut uploaded = 0;
     while let Some(mut field) = form.next_field().await
         .map_err(|_| RoughCutError::Input("无法读取上传表单，文件总大小上限为 256 MiB"))?
     {
         let (slot, limit) = match field.name() {
-            Some("name") => (&mut name, 120),
+            Some("name") => (&mut name, 480),
+            Some("bin") => (&mut bin, 1024),
             Some("brief") => (&mut brief, 4_000),
             Some("provider") => (&mut provider, 64),
             Some("model") => (&mut model, 200),
@@ -213,13 +275,7 @@ pub async fn plan(state: &AppState, mut form: Multipart) -> anyhow::Result<Run> 
                 }
                 file.flush().await?;
                 drop(file);
-                let info = rough_cut_media::probe(&state.config, &path, false).await
-                    .map_err(|_| RoughCutError::Input("无法读取视频，请使用时长不超过 90 秒的 MP4 或 MOV"))?;
-                sources.push(Source {
-                    name, extension: ext.into(), sha256: format!("{:x}", hash.finalize()),
-                    frames: info.frames, has_audio: info.has_audio,
-                    sample_frames: Vec::new(), shots: Vec::new(),
-                });
+                sources.push(inspect_source(state, &path, name, ext, format!("{:x}", hash.finalize())).await?);
                 continue;
             }
             _ => return Err(RoughCutError::Input("未知的粗剪表单字段").into()),
@@ -237,7 +293,7 @@ pub async fn plan(state: &AppState, mut form: Multipart) -> anyhow::Result<Run> 
         let text = String::from_utf8(bytes).map_err(|_| RoughCutError::Input("表单文字必须使用 UTF-8"))?;
         *slot = Some(text.trim().to_owned());
     }
-    let name = name.filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+    let name = name.filter(|s| !s.is_empty() && s.chars().count() <= 120 && !s.chars().any(char::is_control))
         .ok_or(RoughCutError::Input("请输入工程名称"))?;
     let brief = brief.filter(|s| !s.is_empty()).ok_or(RoughCutError::Input("请输入剪辑要求"))?;
     let provider = provider.filter(|provider| !provider.is_empty());
@@ -247,6 +303,10 @@ pub async fn plan(state: &AppState, mut form: Multipart) -> anyhow::Result<Run> 
         Some("yes") => return Err(RoughCutError::Input("使用对白需要在 CutBot 中选择模型").into()),
         Some(_) => return Err(RoughCutError::Input("无效的对白设置").into()),
     };
+    let draft = if let Some(bin) = bin {
+        let selection = serde_json::from_str(&bin).map_err(|_| RoughCutError::Input("无效的素材选择"))?;
+        from_bin(state, work.path(), selection, &mut sources).await?
+    } else { None };
     if sources.is_empty() {
         return Err(RoughCutError::Input("至少上传一个视频").into());
     }
@@ -263,7 +323,9 @@ pub async fn plan(state: &AppState, mut form: Multipart) -> anyhow::Result<Run> 
         }
     }
     let evidence = Evidence {
-        schema_version: 1, run_id: Uuid::new_v4(), expected_revision: BASE_REVISION, name,
+        schema_version: 1, run_id: Uuid::new_v4(), name: draft.as_ref().map_or(name, |p| p.name.clone()),
+        draft_id: draft.as_ref().map(|p| p.id),
+        expected_revision: draft.map_or(BASE_REVISION, |p| p.revision),
         brief, frame_rate: RATE, sources, created_at: Utc::now(),
     };
     let id = evidence.run_id;
@@ -602,7 +664,8 @@ async fn read_evidence(directory: &Path, id: Uuid) -> anyhow::Result<Evidence> {
 
 fn check_evidence(evidence: &Evidence, id: Uuid) -> anyhow::Result<()> {
     if evidence.run_id != id || evidence.schema_version != 1
-        || evidence.expected_revision != BASE_REVISION || evidence.frame_rate != RATE {
+        || evidence.expected_revision == 0 || evidence.frame_rate != RATE
+        || (evidence.draft_id.is_none() && evidence.expected_revision != BASE_REVISION) {
         return Err(RoughCutError::InvalidPlan.into());
     }
     Ok(())
@@ -622,18 +685,35 @@ async fn read_plan(directory: &Path, id: Uuid) -> anyhow::Result<Option<Plan>> {
     Ok(Some(plan))
 }
 
+async fn destination(state: &AppState, evidence: &Evidence) -> anyhow::Result<Option<ProjectManifest>> {
+    let id = evidence.draft_id.unwrap_or(evidence.run_id);
+    match state.store.project(id).await {
+        Ok(project) if project.status == ProjectStatus::Ready && project.preset_id == PRESET_ID
+            && (id == evidence.run_id || project.artifact("filmcraft")
+                .and_then(|file| file.metadata.get("rough_cut_run")) == Some(&evidence.run_id.to_string())) =>
+            Ok(Some(project)),
+        Ok(project) if evidence.draft_id.is_some() => {
+            check_revision(id, evidence.expected_revision, project.revision)?;
+            if !project.is_blank() { return Err(StateError::NativeConflict.into()); }
+            Ok(Some(project))
+        }
+        Ok(_) => Err(StateError::NativeConflict.into()),
+        Err(error) if evidence.draft_id.is_none()
+            && matches!(error.downcast_ref::<StateError>(), Some(StateError::ProjectNotFound(_))) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub async fn get(state: &AppState, id: Uuid) -> anyhow::Result<Run> {
     let directory = root(state).join(id.to_string());
     let evidence = read_evidence(&directory, id).await?;
     let Some(plan) = read_plan(&directory, id).await? else {
+        if evidence.draft_id.is_some() { destination(state, &evidence).await?; }
         return Ok(Run::AwaitingProposal { evidence });
     };
-    match state.store.project(id).await {
-        Ok(project) if project.preset_id == PRESET_ID => Ok(Run::Verified { project }),
-        Ok(_) => Err(StateError::NativeConflict.into()),
-        Err(error) if matches!(error.downcast_ref::<StateError>(), Some(StateError::ProjectNotFound(_))) =>
-            Ok(Run::PendingConfirmation { plan }),
-        Err(error) => Err(error),
+    match destination(state, &plan.evidence).await? {
+        Some(project) if project.status == ProjectStatus::Ready => Ok(Run::Verified { project }),
+        _ => Ok(Run::PendingConfirmation { plan }),
     }
 }
 
@@ -649,6 +729,7 @@ pub async fn submit(state: &AppState, id: Uuid, proposal: Proposal) -> anyhow::R
         return Err(RoughCutError::AlreadyPlanned.into());
     }
     let plan = new_plan(evidence, Planner::ExternalAgent, proposal.clips)?;
+    destination(state, &plan.evidence).await?;
     atomic_json(&directory.join("plan.json"), &plan).await?;
     Ok(Run::PendingConfirmation { plan })
 }
@@ -699,12 +780,11 @@ pub async fn apply(state: &AppState, id: Uuid, expected_revision: u64, confirmed
     let plan = read_plan(&root(state).join(id.to_string()), id).await?.ok_or(RoughCutError::Missing)?;
     let evidence = plan.evidence;
     check_revision(id, expected_revision, evidence.expected_revision)?;
-    match state.store.project(id).await {
-        Ok(project) if project.status == ProjectStatus::Ready && project.preset_id == PRESET_ID => return Ok(project),
-        Ok(_) => return Err(StateError::NativeConflict.into()),
-        Err(error) if matches!(error.downcast_ref::<StateError>(), Some(StateError::ProjectNotFound(_))) => (),
-        Err(error) => return Err(error),
-    }
+    let draft = match destination(state, &evidence).await? {
+        Some(project) if project.status == ProjectStatus::Ready => return Ok(project),
+        draft => draft,
+    };
+    let project_id = evidence.draft_id.unwrap_or(id);
     let frames = validate_clips(&plan.clips, &evidence.sources)?;
     if frames != plan.duration_frames {
         return Err(RoughCutError::InvalidPlan.into());
@@ -732,7 +812,7 @@ pub async fn apply(state: &AppState, id: Uuid, expected_revision: u64, confirmed
         position += length;
     }
     let spec = ExportSpec { width: 960, height: 540, rate: RATE, frames };
-    let directory = state.store.project_dir(id);
+    let directory = state.store.project_dir(project_id);
     fs::create_dir_all(&directory).await?;
     let directory = fs::canonicalize(directory).await?;
     let work = tempfile::Builder::new().prefix(".rough-cut-").tempdir_in(&directory)?;
@@ -753,22 +833,34 @@ pub async fn apply(state: &AppState, id: Uuid, expected_revision: u64, confirmed
     let mut artifacts = vec![artifact("preview_image", preview_path), artifact("preview_video", export_path)];
     artifacts.extend(movies.into_iter().enumerate().map(|(index, movie)| Artifact {
         role: format!("source_video_{}", index + 1), provider: "upload".into(), path: movie.path,
-        metadata: [("name".into(), evidence.sources[index].name.clone())].into_iter().collect(),
+        metadata: [
+            ("name".into(), evidence.sources[index].name.clone()),
+            ("asset_role".into(), format!("asset_{}", evidence.sources[index].sha256)),
+        ].into_iter().collect(),
     }));
+    let mut native = artifact("filmcraft", native_path);
+    let created_at = if let Some(draft) = draft {
+        artifacts.extend(draft.artifacts);
+        native.metadata.insert("rough_cut_run".into(), id.to_string());
+        draft.created_at
+    } else { evidence.created_at };
     let manifest = ProjectManifest {
-        format: "cutbot.project".into(), schema_version: 1, id, revision: BASE_REVISION,
+        format: "cutbot.project".into(), schema_version: 1, id: project_id, revision: expected_revision,
         status: ProjectStatus::Ready, error: None, name: evidence.name, brief: evidence.brief,
         preset_id: PRESET_ID.into(), ticks_per_second: TICKS_PER_SECOND, duration_ticks: staged.verified.duration_ticks,
-        native: NativeProjects { filmcraft: Some(artifact("filmcraft", native_path)), effectcraft: None },
-        artifacts, created_at: evidence.created_at, updated_at: Utc::now(),
+        native: NativeProjects { filmcraft: Some(native), effectcraft: None },
+        artifacts, created_at, updated_at: Utc::now(),
     };
-    let published = state.store.publish_new(
-        manifest, Actor::Ai, KIND, format!("人工确认后剪辑 {} 个选段，原生工程和 MP4 已验收", plan.clips.len()),
-        json!({"run_id":id, "expected_revision":expected_revision, "confirmed_by":Actor::Human,
-            "planner":plan.planner, "clips":plan.clips,
-            "result":staged.verified}),
-    ).await?;
-    state.store.set_current(id).await?;
+    let summary = format!("人工确认后剪辑 {} 个选段，原生工程和 MP4 已验收", plan.clips.len());
+    let payload = json!({"run_id":id, "expected_revision":expected_revision, "confirmed_by":Actor::Human,
+        "planner":plan.planner, "clips":plan.clips, "result":staged.verified});
+    let published = if evidence.draft_id.is_some() {
+        state.store.record_with_replacements(manifest, Actor::Ai, KIND, summary, payload, &[]).await?;
+        state.store.project(project_id).await?
+    } else {
+        state.store.publish_new(manifest, Actor::Ai, KIND, summary, payload).await?
+    };
+    state.store.set_current(project_id).await?;
     Ok(published)
 }
 

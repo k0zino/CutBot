@@ -9,7 +9,7 @@ function rulerInterval(duration) {
   return Math.max(1, Math.round(scale * unit * TICKS_PER_SECOND));
 }
 
-export function drawTimeline(mount, sequence, { element, icon, seconds, seek, select, names, agentMarkers, agentTitle }) {
+export function drawTimeline(mount, sequence, { element, icon, seconds, seek, select, names, thumbnails, agentMarkers, agentTitle }) {
   const duration = sequence.duration;
   if (!Number.isSafeInteger(duration) || duration <= 0) {
     mount.replaceChildren(element('p', 'empty-line', '活动时间线没有可显示的片段。'));
@@ -83,7 +83,7 @@ export function drawTimeline(mount, sequence, { element, icon, seconds, seek, se
       label.title = `${track.name || id}${track.locked ? ' · 已锁定' : ''}${inactive ? ' · 已停用或静音' : ''}`;
       label.append(icon(kind === 'video' ? 'film' : 'music'), id);
       if (inactive) label.classList.add('track-inactive');
-      const lane = element('div', 'timeline-lane');
+      const lane = element('div', 'timeline-lane ' + kind);
       for (const clip of track.items || []) {
         const start = clip.start;
         const end = clip.end;
@@ -94,6 +94,13 @@ export function drawTimeline(mount, sequence, { element, icon, seconds, seek, se
         const clipButton = element('button', `timeline-clip ${kind}${titleClip ? ' motion-clip' : ''}${titleClip && agentTitle ? ' agent-clip' : ''}${inactive || clip.enabled === false ? ' disabled-clip' : ''}`, name);
         const visibleLength = Math.min(end, duration) - Math.max(0, start);
         if (visibleLength <= 0) continue;
+        if (kind === 'video' && thumbnails?.has(clip.name)) {
+          const thumb = element('img');
+          thumb.alt = '';
+          thumb.src = thumbnails.get(clip.name);
+          thumb.onerror = () => thumb.remove();
+          clipButton.prepend(thumb);
+        }
         clipButton.type = 'button';
         clipButton.setAttribute('aria-label', description);
         clipButton.setAttribute('aria-pressed', 'false');

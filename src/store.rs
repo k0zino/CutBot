@@ -113,6 +113,12 @@ impl Store {
             updated_at: now,
         };
         fs::create_dir_all(self.project_dir(id)).await?;
+        if manifest.is_blank() {
+            return self.publish_new(
+                ProjectManifest { revision: 0, ..manifest }, Actor::Human, "project.create",
+                "新建工程".into(), serde_json::json!({}),
+            ).await;
+        }
         self.save_project(&manifest).await?;
         Ok(manifest)
     }

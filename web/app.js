@@ -1,9 +1,10 @@
 import { drawLayers, drawTimeline } from './native-view.js';
 import { mountSubtitles } from './subtitles.js';
+import { mountProjectBin } from './project-bin.js';
 import { mountCovers } from './covers.js';
 
 const $ = selector => document.querySelector(selector);
-const pages = ['studio', 'subtitles', 'library', 'prompts', 'settings'];
+const pages = ['projects', 'studio', 'subtitles', 'library', 'prompts', 'settings'];
 const TICKS = 254016000000n;
 const renderKinds = new Set(['project.compile', 'project.rough_cut', 'timeline.render', 'effectcraft.sync', 'effectcraft.title.edit']);
 const state = { data: null, providers: null, preset: 'minecraft-fast', cube: null, busy: false, busyDialog: null, page: null };
@@ -11,7 +12,7 @@ const desk = { engine: 'filmcraft', key: null, request: 0, pending: new Set(), v
 const activity = { actor: 'all', following: true, polling: false };
 const motion = { plan: null, choice: null };
 const roughCut = { run: null };
-const roughCutStorageKey = 'cutbot.pending-rough-cut';
+const roughCutStorageKey = () => 'cutbot.pending-rough-cut.' + state.data.project.id;
 const promptBank = { items: null, selected: null, dirty: false, loading: false };
 const promptPurposes = { general: '通用', planning: '剪辑方案', subtitles: '字幕校对' };
 const assetNames = { gold_ingot: '金锭', diamond: '钻石', iron_ingot: '铁锭' };
@@ -120,7 +121,8 @@ function updateControls() {
   $('#generate').disabled = locked || !state.preset || !!missing.length || (!!$('#motionScene').value && !motion.choice);
   $('#planMotion').disabled = locked || !state.data || !$('#motionScene').value;
   $('#generateModel').disabled = locked || !$('#modelProvider').value;
-  $('#showRoughCut').disabled = locked || !state.data?.health.filmcraft.available;
+  $('#showRoughCut').disabled = $('#startCut').disabled = locked || workspace.hidden || !state.data?.health.filmcraft.available;
+  $('#showRoughCut').title = state.data?.health.filmcraft.available ? '从工程素材库选择视频' : '请先安装 FilmCraft CLI';
   $('#roughCutDialogue').disabled = locked || !$('#roughCutProvider').value;
   $('#showMarker').hidden = !!live.session || desk.engine !== 'filmcraft';
   $('#showMarker').disabled = locked || !desk.view?.sequence;
@@ -170,11 +172,14 @@ async function loadProviders() {
 const subtitles = mountSubtitles({ api, notice, confirmAction, element, button });
 const covers = mountCovers({ api, post, work, notice, timecode, ticksPerSecond: Number(TICKS) });
 
+const bin = mountProjectBin({ api, post, work, element, icon, button, notice, toast, loadWorkspace,
+  goTo, selectProject, projectUrl, dateFormat });
+
 function readPage() {
   const requested = location.hash.slice(1);
-  const page = pages.includes(requested) ? requested : 'studio';
+  const page = pages.includes(requested) ? requested : 'projects';
   if (state.page === page) return;
-  state.page = page;
+  document.body.dataset.page = state.page = page;
   for (const name of pages) $(`#${name}Page`).hidden = name !== page;
   for (const link of document.querySelectorAll('[data-page]')) {
     if (link.dataset.page === page) link.setAttribute('aria-current', 'page');
@@ -185,6 +190,7 @@ function readPage() {
     if (live.session) scheduleLive(live.session);
   } else {
     video.pause();
+    bin.pause();
     if (live.session) clearTimeout(live.session.timer);
   }
   if (page !== 'library') for (const audio of document.querySelectorAll('#libraryList audio')) audio.pause();
@@ -201,9 +207,14 @@ function goTo(page) {
 }
 
 function renderProjects() {
-  const { project, projects, presets, operations } = state.data;
-  const list = $('#projectList');
-  const select = $('#reviewProjectSelect');
+  const { project, presets, operations } = state.data;
+  bin.render(state.data);
+  if (roughCut.projectId !== project?.id) {
+    roughCut.projectId = project?.id;
+    roughCut.run = null;
+    $('#roughCutBrief').value = '';
+    $('#roughCutDialogue').checked = false;
+  }
   const markerForm = $('#markerForm');
   const mediaLoaded = video.dataset.projectId === project?.id;
   if (!mediaLoaded) {
@@ -215,23 +226,6 @@ function renderProjects() {
     desk.marker = null;
     showExport('', false, false);
   }
-  $('#projectCount').textContent = projects.length;
-  $('#projectPicker').hidden = projects.length === 0;
-  select.replaceChildren(...projects.map(item => new Option(`${item.name} · R${item.revision}`, item.id)));
-  select.value = project?.id || '';
-  list.replaceChildren(...projects.map(item => {
-    const row = button('', 'project-item', () => selectProject(item.id), 'folder');
-    const rev = element('code', '', `R${item.revision}`);
-    rev.setAttribute('aria-hidden', 'true');
-    const copy = element('span', 'project-copy');
-    copy.append(element('span', 'project-name', item.name), rev);
-    row.append(copy);
-    row.title = `${item.name} · R${item.revision}`;
-    if (item.id === project?.id) row.setAttribute('aria-current', 'true');
-    return row;
-  }));
-  if (!projects.length) list.append(element('p', 'empty-line', '尚无工程'));
-
   const ready = project?.status === 'ready';
   const effectTab = $('[data-native="effectcraft"]');
   effectTab.hidden = !project?.native?.effectcraft;
@@ -244,13 +238,21 @@ function renderProjects() {
     closeTitleEditor();
   }
   $('#activeTitle').textContent = project?.name || '工作台';
-  $('#emptyProject').hidden = ready;
-  workspace.hidden = !ready;
+  const draft = project?.status === 'draft' && project.preset_id === 'blank';
+  $('#emptyProject').hidden = ready || draft;
+  workspace.hidden = !ready && !draft;
+  $('#blankTimeline').hidden = !draft;
+  $('#saveExport').hidden = $('.desk-actions').hidden = $('.native-files').hidden = !ready;
+  $('#filmDesk').hidden = !ready || desk.engine !== 'filmcraft';
+  $('#toggleInspector').hidden = workspace.hidden;
   const revision = $('#projectRevision');
   revision.hidden = !ready;
   if (!ready) {
     $('#projectDetails').textContent = '';
-    $('#emptyProjectHint').textContent = projects.length ? '可切换工程，或新建样片。' : '用标题栏的「新建样片」开始。';
+    ++desk.request;
+    desk.key = desk.view = desk.timeline = null;
+    notice('#nativeStatus');
+    if (draft) renderActivity();
     if (video.hasAttribute('src')) {
       video.removeAttribute('src');
       video.removeAttribute('poster');
@@ -273,7 +275,6 @@ function renderProjects() {
     || (operation.kind === 'timeline.edit_batch' && operation.payload?.receipt?.media_refreshed === true))?.revision ?? project.revision;
   video.dataset.exportRevision = exportRevision;
   const file = projectUrl(project, `artifact/preview_video?v=${exportRevision}`);
-  video.poster = projectUrl(project, `artifact/preview_image?v=${exportRevision}`);
   if (project.artifacts.some(artifact => artifact.role === 'title_preview')) {
     $('#effectPreview').src = projectUrl(project, `artifact/title_preview?v=${exportRevision}`);
   } else {
@@ -287,7 +288,7 @@ function renderProjects() {
     $('#currentTime').textContent = timecode(0);
     $('#endTime').textContent = timecode(Number(duration) / Number(TICKS));
   }
-  $('#downloadVideo').href = file;
+  $('#saveExport').href = $('#downloadVideo').href = file;
   $('#projectNotes').hidden = !project.brief.trim();
   $('#projectBriefText').textContent = project.brief;
   if (!mediaLoaded) $('#projectNotes').open = false;
@@ -298,16 +299,18 @@ function renderProjects() {
 }
 
 async function selectProject(id) {
-  if (id === state.data?.project?.id) { goTo('studio'); return; }
   await work(async () => {
-    goTo('studio');
-    notice('#studioStatus', '正在读取工程…');
-    try { await loadWorkspace(id); notice('#studioStatus'); }
-    catch (error) { notice('#studioStatus', error.message, true); }
+    notice('#projectsStatus');
+    try {
+      await loadWorkspace(id);
+      goTo('studio');
+    } catch (error) { notice('#projectsStatus', error.message, true); }
   });
 }
 
 function setNativeView(engine) {
+  if (state.data?.project?.status !== 'ready') return;
+  bin.timeline();
   desk.engine = engine;
   for (const view of document.querySelectorAll('[data-native]')) view.setAttribute('aria-pressed', String(view.dataset.native === engine));
   $('#filmDesk').hidden = engine !== 'filmcraft';
@@ -320,6 +323,7 @@ function setNativeView(engine) {
 function secondsFromTicks(ticks) { return decimalSeconds(BigInt(ticks), 3); }
 
 function seekToTicks(ticks) {
+  bin.timeline();
   if (live.session) {
     if (Number.isSafeInteger(ticks)) void driveLive({ action: 'seek', ticks });
     return;
@@ -381,7 +385,7 @@ async function loadNativeView(force = false) {
       const operations = state.data.operations.filter(operation => operation.actor === 'ai' && (!session || operation.revision <= session.status.base_revision));
       const latest = session ? null : state.data.operations.at(-1);
       desk.timeline = drawTimeline($('#timeline'), seq, {
-        element, icon, names, seconds: secondsFromTicks, seek: seekToTicks,
+        element, icon, names, thumbnails: bin.timelineThumbnails(), seconds: secondsFromTicks, seek: seekToTicks,
         agentMarkers: operations.filter(op => op.kind === 'timeline.marker.add' && op.payload?.result).map(op => op.payload.result),
         agentTitle: latest?.actor === 'ai' && latest.kind === 'effectcraft.title.edit',
         select: description => { $('#timelineSelection').textContent = description; },
@@ -459,7 +463,7 @@ function renderActivity() {
 async function followProject() {
   const project = state.data?.project;
   if (!activity.following || activity.polling || state.busy || desk.pending.size || state.page !== 'studio' || document.hidden
-      || project?.status !== 'ready' || document.querySelector('dialog[open]') || !$('#editTitleForm').hidden) return;
+      || !project || document.querySelector('dialog[open]') || !$('#editTitleForm').hidden) return;
   activity.polling = true;
   try {
     const { revision } = await api(projectUrl(project, 'revision'));
@@ -1027,19 +1031,20 @@ divider.onkeydown = event => {
 
 // Project navigation and playback.
 window.addEventListener('hashchange', readPage);
-$('#reviewProjectSelect').onchange = event => {
-  const requested = event.target.value;
-  event.target.value = state.data?.project?.id || '';
-  void selectProject(requested);
+$('#toggleInspector').onclick = () => {
+  const inspector = $('#projectInspector');
+  inspector.hidden = !inspector.hidden;
+  $('#toggleInspector').setAttribute('aria-expanded', String(!inspector.hidden));
 };
+$('#startCut').onclick = () => $('#showRoughCut').click();
 for (const event of ['durationchange', 'emptied', 'timeupdate', 'play', 'pause', 'ended', 'volumechange']) video.addEventListener(event, updateTransport);
 video.addEventListener('loadedmetadata', () => {
   const previous = pendingSeek;
   pendingSeek = null;
   if (previous) {
     video.currentTime = Math.min(video.duration, previous.seconds);
-    if (previous.resume && state.page === 'studio' && !live.session) video.play().catch(() => {});
-  }
+    if (previous.resume && state.page === 'studio' && !$('#timelineViewer').hidden && !live.session) video.play().catch(() => {});
+  } else video.currentTime = 0;
   updateTransport();
 });
 video.addEventListener('error', () => {
@@ -1049,7 +1054,7 @@ video.addEventListener('error', () => {
 $('#playVideo').onclick = video.onclick = togglePlayback;
 window.addEventListener('keydown', event => {
   if (event.code === 'Space' && !event.repeat && event.target === document.body && state.page === 'studio'
-      && !$('#playVideo').disabled && !document.querySelector('dialog[open]')) {
+      && !$('#timelineViewer').hidden && !$('#playVideo').disabled && !document.querySelector('dialog[open]')) {
     event.preventDefault();
     togglePlayback();
   }
@@ -1278,7 +1283,7 @@ $('#showEngineDownloads').onclick = () => {
   $('#enginesHeading').focus();
 };
 for (const closer of document.querySelectorAll('[data-close]')) closer.onclick = () => $(`#${closer.dataset.close}`).close();
-for (const dialog of [$('#composeDialog'), $('#importDialog'), $('#markerDialog'), $('#coverDialog'), $('#roughCutDialog'), handoffDialog]) dialog.addEventListener('cancel', event => {
+for (const dialog of [$('#newProjectDialog'), $('#composeDialog'), $('#importDialog'), $('#markerDialog'), $('#coverDialog'), $('#roughCutDialog'), handoffDialog]) dialog.addEventListener('cancel', event => {
   if (state.busyDialog === dialog) event.preventDefault();
 });
 function renderMotionPlan() {
@@ -1423,8 +1428,8 @@ function renderRoughCut() {
 function rememberRoughCut(run) {
   roughCut.run = run;
   try {
-    if (run) sessionStorage.setItem(roughCutStorageKey, run.run_id);
-    else sessionStorage.removeItem(roughCutStorageKey);
+    if (run) sessionStorage.setItem(roughCutStorageKey(), run.run_id);
+    else sessionStorage.removeItem(roughCutStorageKey());
   } catch { /* The current dialog still works without browser storage. */ }
   renderRoughCut();
 }
@@ -1444,7 +1449,7 @@ async function refreshRoughCut(id) {
     rememberRoughCut(run);
     notice('#roughCutStatus');
   } catch (error) {
-    if (error.code === 'rough_cut_missing') rememberRoughCut(null);
+    if (['rough_cut_missing', 'revision_conflict'].includes(error.code)) rememberRoughCut(null);
     notice('#roughCutStatus', error.message, true);
   }
 }
@@ -1458,33 +1463,38 @@ $('#roughCutProvider').onchange = () => {
   updateControls();
 };
 $('#showRoughCut').onclick = () => {
+  bin.pause();
+  video.pause();
+  bin.prepareCut();
   const dialog = $('#roughCutDialog');
   const providers = roughCutProviders();
   const select = $('#roughCutProvider');
-  const selected = select.value;
+  const selected = select.options.length ? select.value : null;
   select.replaceChildren(...providers.map(provider => new Option(
     provider.protocol === 'opencode-go-decision' ? 'OpenCode Go · 候选快选' : `${provider.id} · 自主选段`, provider.id,
   )), new Option('外部 Agent', ''));
-  select.value = providers.some(provider => provider.id === selected) ? selected
-    : (providers.find(provider => provider.protocol === 'opencode-go-decision')?.id || providers[0]?.id || '');
+  select.value = selected === '' || providers.some(provider => provider.id === selected) ? selected
+    : (providers.find(provider => provider.protocol === 'opencode-go-decision')?.id
+      || providers.find(provider => provider.default_model)?.id || '');
   select.onchange();
   renderRoughCut();
   notice('#roughCutStatus');
   dialog.showModal();
   let saved;
-  try { saved = sessionStorage.getItem(roughCutStorageKey); } catch { /* Browser storage can be disabled. */ }
+  try { saved = sessionStorage.getItem(roughCutStorageKey()); } catch { /* Browser storage can be disabled. */ }
   void work(() => refreshRoughCut(roughCut.run?.run_id || saved), dialog);
 };
 $('#newRoughCut').onclick = () => { rememberRoughCut(null); notice('#roughCutStatus'); };
 $('#refreshRoughCut').onclick = () => work(() => refreshRoughCut(roughCut.run?.run_id), $('#roughCutDialog'));
 $('#roughCutForm').onsubmit = event => {
   event.preventDefault();
-  const files = [...$('#roughCutFiles').files];
-  if (files.length > 4 || files.reduce((total, file) => total + file.size, 0) > 256 * 1024 * 1024) {
-    notice('#roughCutStatus', '最多选择 4 段视频，文件总大小上限为 256 MiB。', true);
+  const selection = bin.selection();
+  if (!selection.roles.length || selection.roles.length > 4) {
+    notice('#roughCutStatus', '请从工程素材库勾选 1 至 4 段视频。', true);
     return;
   }
   const form = new FormData(event.currentTarget);
+  form.set('bin', JSON.stringify(selection));
   void work(async () => {
     notice('#roughCutStatus', form.get('provider') ? '正在准备素材并请模型剪出方案…' : '正在准备素材与样帧…');
     try {
@@ -1542,6 +1552,7 @@ function refreshSettings(startup = false) {
       const message = `未能读取工作区：${error.message}`;
       notice('#settingsStatus', message, true);
       if (startup) {
+        notice('#projectsStatus', message, true);
         notice('#studioStatus', `${message} 可以到「设置」刷新状态。`, true);
         $('#projectDetails').textContent = '未能加载本机工程。';
       }

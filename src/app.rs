@@ -147,8 +147,14 @@ impl AppState {
             None => vec![],
         };
         let projects = self.store.projects().await?.into_iter()
-            .filter(|project| project.status == ProjectStatus::Ready)
-            .map(|project| ProjectSummary { id: project.id, name: project.name, revision: project.revision })
+            .filter(|project| project.status == ProjectStatus::Ready || project.is_blank())
+            .map(|project| ProjectSummary {
+                id: project.id, revision: project.revision, status: project.status,
+                thumbnail: project.artifact("preview_image")
+                    .or_else(|| project.artifacts.iter().find(|item| item.role.starts_with("asset_")))
+                    .map(|item| item.role.clone()),
+                duration_ticks: project.duration_ticks, updated_at: project.updated_at, name: project.name,
+            })
             .collect();
         Ok(Bootstrap {
             presets: self.presets.clone(),

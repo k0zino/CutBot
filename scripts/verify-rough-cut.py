@@ -54,19 +54,59 @@ def fixtures(work):
     return result
 
 
-def begin(base, sources, provider, brief=BRIEF, *, dialogue=False, status=200):
+def begin(base, sources, provider, brief=BRIEF, *, dialogue=False, status=200, selection=None):
     args = ['curl', '-sS', '-w', '\n%{http_code}', '--max-time', '300',
             '-F', 'name=CutBot 粗剪验收', '-F', f'brief={brief}']
     if provider:
         args += ['-F', f'provider={provider}']
     if dialogue:
         args += ['-F', 'include_dialogue=yes']
+    if selection:
+        args += ['--form-string', 'bin=' + json.dumps(selection)]
     for source in sources:
         args += ['-F', f'clips=@{source};type=video/mp4']
     completed = subprocess.run([*args, base + '/api/rough-cuts'], check=True, capture_output=True, timeout=305)
     raw, response_status = completed.stdout.rsplit(b'\n', 1)
     assert int(response_status) == status, (response_status, raw[:650])
     return json.loads(raw)
+
+
+def verify_project_bin(base, work, video):
+    project_id = request(base, '/api/projects', {'name': 'CutBot 粗剪验收'}, status=201)['id']
+    root = f'/api/projects/{project_id}'
+
+    def upload(path):
+        result = subprocess.check_output(['curl', '-fsS', '-F', f'file=@{path}', base + root + '/media'])
+        return json.loads(result)['role']
+
+    role = upload(video)
+    assert upload(video) == role
+    selection = {'project_id': project_id, 'expected_revision': 2, 'roles': [role]}
+    stale = begin(base, [], '', selection=selection)
+    proposal = {'expected_revision': 2, 'clips': [{'source': 1, 'in_frame': 0, 'out_frame': 30}]}
+    request(base, f'/api/rough-cuts/{stale["run_id"]}/proposal', proposal)
+
+    image = work / 'frame.jpg'
+    subprocess.run([os.environ.get('FFMPEG', 'ffmpeg'), '-v', 'error', '-i', str(video),
+                    '-frames:v', '1', str(image)], check=True)
+    still = upload(image)
+    for asset in (role, still):
+        assert request(base, root + '/thumbnail/' + asset, decode=False).startswith(b'\x89PNG')
+    payload = {'expected_revision': 2, 'confirmed': True}
+    conflict = request(base, f'/api/rough-cuts/{stale["run_id"]}/apply', payload, status=409)
+    assert conflict['code'] == 'revision_conflict'
+    selection['expected_revision'] = proposal['expected_revision'] = payload['expected_revision'] = 3
+    run = begin(base, [], '', selection=selection)
+    endpoint = f'/api/rough-cuts/{run["run_id"]}'
+    request(base, endpoint + '/proposal', proposal)
+    result = request(base, endpoint + '/apply', payload)
+    assert result['id'] == project_id and result['revision'] == 4 and result['status'] == 'ready'
+    assert request(base, endpoint + '/apply', payload) == result
+    assert request(base, endpoint)['status'] == 'verified'
+    assert request(base, root + '/artifact/' + still, decode=False) == image.read_bytes()
+    workspace = request(base, '/api/bootstrap?project_id=' + project_id)
+    assert [op['kind'] for op in workspace['operations']] == ['project.create', 'media.import', 'media.import', 'project.rough_cut']
+    assert {role, still} <= {item['role'] for item in workspace['project']['artifacts']}
 
 
 class ModelFixture(BaseHTTPRequestHandler):
@@ -347,6 +387,7 @@ capabilities = {{ vision = true, structured_output = false, tool_calling = false
                     short_source = verify_short_shot(origin, work)
                     assert ModelFixture.calls == 2
                     verify_free_planner(origin, work, short_source)
+                    verify_project_bin(origin, work, sources[0])
                     if dialogue:
                         verify_dialogue(origin, work)
                 if output:

@@ -19,7 +19,7 @@ use cutbot_harness::{edit_ops::{EditBatch, MAX_BATCH_BYTES}, providers::{ModelRe
 use crate::{
     adapters::{filmcraft_live::{LiveError, TransportRequest}, photocraft, whisper}, app::AppState,
     covers::{self, CoverError}, domain::{Actor, AudioKind, Bootstrap, DemoRequest, MarkerRequest, ProjectTarget, StateError},
-    edits::{self, EditError}, handoffs, prompts::{self, PromptError}, rough_cut::{self, RoughCutError},
+    edits::{self, EditError}, handoffs, project_media, prompts::{self, PromptError}, rough_cut::{self, RoughCutError},
     subtitles::{self, SubtitleError},
 };
 
@@ -32,6 +32,7 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
     let router = Router::new()
         .route("/", get(index))
         .route("/app.js", get(app_script))
+        .route("/project-bin.js", get(|| async { javascript(include_str!("../web/project-bin.js")) }))
         .route("/native-view.js", get(native_view_script))
         .route("/subtitles.js", get(subtitles_script))
         .route("/covers.js", get(covers_script))
@@ -43,6 +44,11 @@ pub fn router(state: Arc<AppState>, writes: Arc<Semaphore>, desktop_key: Option<
         .route("/api/model/generate", post(generate_model))
         .route("/api/bootstrap", get(bootstrap))
         .route("/api/project/demo", post(generate_demo))
+        .route("/api/projects", post(create_project).layer(DefaultBodyLimit::max(4096)))
+        .route("/api/projects/{project_id}/media", post(import_media)
+            .layer(DefaultBodyLimit::max(project_media::MAX_FILE + 65536)))
+        .route("/api/projects/{project_id}/thumbnail/{role}", get(media_thumbnail))
+        .route("/api/projects/{project_id}/proxy/{role}", get(media_proxy))
         .route("/api/rough-cuts", post(plan_rough_cut).layer(DefaultBodyLimit::max(rough_cut::MAX_UPLOAD + 1024 * 1024)))
         .route("/api/rough-cuts/{id}", get(get_rough_cut))
         .route("/api/rough-cuts/{id}/samples/{source}/{frame}", get(rough_cut_sample))
@@ -158,6 +164,38 @@ async fn plan_rough_cut(
     State(state): State<Arc<AppState>>, form: Multipart,
 ) -> Result<impl IntoResponse, AppError> {
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(rough_cut::plan(&state, form).await?)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewProject { name: String }
+
+async fn create_project(
+    State(state): State<Arc<AppState>>, Extension(writes): Extension<Arc<Semaphore>>, Json(request): Json<NewProject>,
+) -> Result<impl IntoResponse, AppError> {
+    let project = complete_write(writes, async move { project_media::create(&state, request.name).await }).await?;
+    Ok((StatusCode::CREATED, Json(project)))
+}
+
+async fn import_media(
+    State(state): State<Arc<AppState>>, Extension(writes): Extension<Arc<Semaphore>>,
+    Path(id): Path<Uuid>, form: Multipart,
+) -> Result<impl IntoResponse, AppError> {
+    state.store.project(id).await?;
+    let item = complete_write(writes, async move { project_media::import(&state, id, form).await }).await?;
+    Ok(Json(item))
+}
+
+async fn media_thumbnail(
+    State(state): State<Arc<AppState>>, Path((id, role)): Path<(Uuid, String)>, request: Request<Body>,
+) -> Result<Response, AppError> {
+    file_response(request, project_media::thumbnail(&state, id, &role).await?).await
+}
+
+async fn media_proxy(
+    State(state): State<Arc<AppState>>, Path((id, role)): Path<(Uuid, String)>, request: Request<Body>,
+) -> Result<Response, AppError> {
+    file_response(request, project_media::proxy(&state, id, &role).await?).await
 }
 
 async fn get_rough_cut(
@@ -646,6 +684,9 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
     fn from(error: E) -> Self {
         let error = error.into();
         let message = error.to_string();
+        if error.is::<project_media::Invalid>() {
+            return Self { status: StatusCode::BAD_REQUEST, message, code: Some("invalid_media"), current_revision: None };
+        }
         if let Some(state) = error.downcast_ref::<StateError>() {
             let status = if matches!(state, StateError::ProjectNotFound(_)) { StatusCode::NOT_FOUND } else { StatusCode::CONFLICT };
             let current_revision = match state {

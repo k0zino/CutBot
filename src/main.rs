@@ -10,6 +10,7 @@ mod handoffs;
 mod mcp;
 mod motion;
 mod presets;
+mod project_media;
 mod prompts;
 mod rough_cut;
 mod store;

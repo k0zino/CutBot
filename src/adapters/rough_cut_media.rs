@@ -61,7 +61,7 @@ pub async fn probe(config: &Config, path: &Path, music: bool) -> anyhow::Result<
     Ok(MediaInfo { frames, has_audio: !sound.is_empty() })
 }
 
-fn duration_ticks(stream: &Value) -> Option<i64> {
+pub fn duration_ticks(stream: &Value) -> Option<i64> {
     let count = stream["duration_ts"].as_i64().filter(|&count| count > 0)?;
     let (num, den) = stream["time_base"].as_str()?.split_once('/')?;
     let num = num.parse::<u32>().ok().filter(|&n| n > 0)?;
