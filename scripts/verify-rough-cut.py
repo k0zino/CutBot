@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BINARY = ROOT / 'target/debug' / ('cutbot-harness.exe' if os.name == 'nt' else 'cutbot-harness')
 BRIEF = '根据样帧颜色选材。先播放蓝色画面，再播放红色画面，完全省略绿色。两段均保留各自的中段。'
 SHORT_BRIEF = '找到蓝色视频里短暂出现的红色画面。'
+DIALOGUE_BRIEF = '根据对白选择片段。'
+INVALID_REVIEW_BRIEF = '复看越界检查'
 TICKS_PER_FRAME = 254_016_000_000 // 30
 
 
@@ -52,31 +54,39 @@ def fixtures(work):
     return result
 
 
-def begin(base, sources, provider, brief=BRIEF):
+def begin(base, sources, provider, brief=BRIEF, *, dialogue=False, status=200):
     args = ['curl', '-sS', '-w', '\n%{http_code}', '--max-time', '300',
             '-F', 'name=CutBot 粗剪验收', '-F', f'brief={brief}']
     if provider:
         args += ['-F', f'provider={provider}']
+    if dialogue:
+        args += ['-F', 'include_dialogue=yes']
     for source in sources:
         args += ['-F', f'clips=@{source};type=video/mp4']
     completed = subprocess.run([*args, base + '/api/rough-cuts'], check=True, capture_output=True, timeout=305)
-    raw, status = completed.stdout.rsplit(b'\n', 1)
-    assert status == b'200', (status, raw[:650])
+    raw, response_status = completed.stdout.rsplit(b'\n', 1)
+    assert int(response_status) == status, (response_status, raw[:650])
     return json.loads(raw)
 
 
-class DecisionFixture(BaseHTTPRequestHandler):
+class ModelFixture(BaseHTTPRequestHandler):
     calls = 0
+    planner_calls = 0
 
     def do_POST(self):
         try:
-            choice = self.check_request()
-            body = json.dumps({
-                'answers': {'edit': {'type': 'choice', 'choice': choice}},
-                'usage': {'input_tokens': 37, 'output_tokens': 2},
-            }).encode()
+            request_body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if self.path == '/planner/v1/chat/completions':
+                reply = self.plan_reply(request_body)
+                response = {'choices': [{'message': {'content': reply}}],
+                            'usage': {'prompt_tokens': 45, 'completion_tokens': 8}}
+            else:
+                choice = self.decision_choice(request_body)
+                response = {'answers': {'edit': {'type': 'choice', 'choice': choice}},
+                            'usage': {'input_tokens': 37, 'output_tokens': 2}}
+            body = json.dumps(response).encode()
             self.send_response(200)
-        except (AssertionError, KeyError, ValueError) as error:
+        except (AssertionError, KeyError, ValueError, StopIteration) as error:
             body = json.dumps({'error': str(error)}).encode()
             self.send_response(400)
         self.send_header('Content-Type', 'application/json')
@@ -84,11 +94,10 @@ class DecisionFixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def check_request(self):
+    def decision_choice(self, body):
         type(self).calls += 1
         assert self.path == '/systemone/v1/systemone'
         assert self.headers['Authorization'] == 'Bearer fixture-only'
-        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         assert body['model'] == 'gemini-decision-1' and set(body) == {'model', 'state', 'questions'}
         images = [part for part in body['state'] if part['type'] == 'image_url']
         jpegs = []
@@ -108,6 +117,29 @@ class DecisionFixture(BaseHTTPRequestHandler):
         assert len(jpegs) == 9 and BRIEF in body['state'][0]['text']
         assert '素材 3' in question['criteria']['cut_7']
         return 'cut_7'
+
+    def plan_reply(self, body):
+        type(self).planner_calls += 1
+        assert body['model'] == 'fixture-vision' and 'tools' not in body and 'response_format' not in body
+        system, user = body['messages']
+        instructions = system['content'][0]['text']
+        content = user['content']
+        if DIALOGUE_BRIEF in content[0]['text']:
+            dialogue = content[1]['text']
+            assert '素材 1 第 ' in dialogue and 'diamond' in dialogue.lower(), dialogue
+            assert all(part['type'] in ('text', 'image_url') for part in content)
+            return '{"clips":[{"source":1,"in_frame":0,"out_frame":30}]}'
+        assert all('本机听写' not in part.get('text', '') for part in content)
+        if INVALID_REVIEW_BRIEF in content[0]['text']:
+            return 'LOOK 1:90'
+        if 'LOOK' in instructions:
+            assert not any(part.get('text', '').startswith('复看素材') for part in content)
+            return 'LOOK 1:29 1:30'
+        for frame, color in [(29, 'blue'), (30, 'red')]:
+            index = next(i for i, part in enumerate(content) if part.get('text') == f'复看素材 1 的第 {frame} 帧')
+            data_url = content[index + 1]['image_url']['url']
+            assert jpeg_color(base64.b64decode(data_url.split(',', 1)[1])) == color
+        return '{"clips":[{"source":1,"in_frame":30,"out_frame":35}]}'
 
     def log_message(self, *_args):
         pass
@@ -153,17 +185,49 @@ def verify_short_shot(origin, work):
     model_run = begin(origin, [source], 'opencode-go', SHORT_BRIEF)
     assert model_run['status'] == 'pending_confirmation'
     assert model_run['sources'][0]['sample_frames'] == item['sample_frames']
+    return source
 
 
-def confirm(base, run, work, *, live=False):
+def verify_free_planner(origin, work, source):
+    rejected = begin(origin, [source], 'fixture-planner', INVALID_REVIEW_BRIEF, status=422)
+    assert rejected['code'] == 'rough_cut_invalid_review' and ModelFixture.planner_calls == 1
+    run = begin(origin, [source], 'fixture-planner', SHORT_BRIEF)
+    assert ModelFixture.planner_calls == 3
+    assert run['planner']['reviewed_frames'] == [{'source': 1, 'frame': 29}, {'source': 1, 'frame': 30}]
+    assert run['planner']['usage'] == {'input_tokens': 90, 'output_tokens': 16}
+    assert run['sources'][0]['sample_frames'] == [15, 29, 30, 32, 45, 75]
+    endpoint = f'/api/rough-cuts/{run["run_id"]}'
+    assert jpeg_color(request(origin, endpoint + '/samples/1/30', decode=False)) == 'red'
+    assert run['clips'] == [{'source': 1, 'in_frame': 30, 'out_frame': 35}]
+    confirm(origin, run, work, expected_colors=['red'])
+
+
+def verify_dialogue(origin, work):
+    video = work / 'dialogue.mp4'
+    subprocess.run([
+        os.environ.get('FFMPEG', 'ffmpeg'), '-nostdin', '-loglevel', 'error',
+        '-f', 'lavfi', '-i', 'color=blue:size=480x270:rate=30:duration=5',
+        '-f', 'lavfi', '-i', "flite=text='Welcome to CutBot. Maya found twelve diamonds.':voice=slt",
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', str(video),
+    ], check=True, timeout=25)
+    run = begin(origin, [video], 'fixture-planner', DIALOGUE_BRIEF, dialogue=True)
+    assert run['status'] == 'pending_confirmation'
+    assert run['planner']['usage'] == {'input_tokens': 45, 'output_tokens': 8}
+    assert ModelFixture.planner_calls == 4
+    directory = work / 'data' / 'rough-cut-plans' / run['run_id']
+    assert not list(directory.glob('.dialogue-*'))
+    assert 'diamond' not in (directory / 'plan.json').read_text(encoding='utf-8').lower()
+
+
+def confirm(base, run, work, *, live=False, expected_colors=None):
     endpoint = f'/api/rough-cuts/{run["run_id"]}'
     assert run['status'] == 'pending_confirmation' and run['actor'] == 'ai'
     assert request(base, endpoint) == run
-    assert request(base, '/api/bootstrap')['project'] is None
+    previous_project = request(base, '/api/bootstrap')['project']
     payload = {'expected_revision': run['expected_revision'], 'confirmed': True}
     assert request(base, endpoint + '/apply', {**payload, 'confirmed': False}, status=409)['code'] == 'rough_cut_confirmation_required'
     assert request(base, endpoint + '/apply', {**payload, 'expected_revision': 999}, status=409)['code'] == 'revision_conflict'
-    assert request(base, '/api/bootstrap')['project'] is None
+    assert request(base, '/api/bootstrap')['project'] == previous_project
 
     # Detect a post-approval source substitution without handing it to FilmCraft.
     source = work / 'data' / 'rough-cut-plans' / run['run_id'] / 'source-1.mp4'
@@ -171,7 +235,7 @@ def confirm(base, run, work, *, live=False):
         copy = source.read_bytes()
         source.write_bytes(copy + b'changed')
         assert request(base, endpoint + '/apply', payload, status=409)['code'] == 'rough_cut_source_changed'
-        assert request(base, '/api/bootstrap')['project'] is None
+        assert request(base, '/api/bootstrap')['project'] == previous_project
         source.write_bytes(copy)
 
     project = request(base, endpoint + '/apply', payload)
@@ -212,11 +276,11 @@ def confirm(base, run, work, *, live=False):
         assert len(pixel) == 3 and pixel[channel] > max(pixel[:channel] + pixel[channel + 1:]) + 70
         colors.append(['red', 'green', 'blue'][channel])
         position += length
-    assert colors == ['blue', 'red']
+    assert colors == (expected_colors or ['blue', 'red'])
     return movie, project
 
 
-def verify(work, live, output):
+def verify(work, live, output, dialogue=False):
     sources = fixtures(work)
     env = {**os.environ, 'CUTBOT_ROOT': str(ROOT), 'CUTBOT_DATA_DIR': str(work / 'data'),
            'CUTBOT_PROVIDERS_CONFIG': str(work / 'providers.toml')}
@@ -224,7 +288,7 @@ def verify(work, live, output):
     if live:
         assert env.get('OPENCODE_GO_API_KEY'), 'configure the OpenCode Go SecretRef first'
     else:
-        fixture = ThreadingHTTPServer(('127.0.0.1', 0), DecisionFixture)
+        fixture = ThreadingHTTPServer(('127.0.0.1', 0), ModelFixture)
         threading.Thread(target=fixture.serve_forever, daemon=True).start()
         env['OPENCODE_GO_API_KEY'] = 'fixture-only'
         env_path = Path(env['CUTBOT_PROVIDERS_CONFIG'])
@@ -234,6 +298,13 @@ protocol = "opencode-go-decision"
 base_url = "http://127.0.0.1:{fixture.server_port}/systemone/v1"
 default_model = "gemini-decision-1"
 api_key = {{ env = "OPENCODE_GO_API_KEY" }}
+
+[[providers]]
+id = "fixture-planner"
+protocol = "openai-compatible"
+base_url = "http://127.0.0.1:{fixture.server_port}/planner/v1"
+default_model = "fixture-vision"
+capabilities = {{ vision = true, structured_output = false, tool_calling = false }}
 """, encoding='utf-8')
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
@@ -254,7 +325,7 @@ api_key = {{ env = "OPENCODE_GO_API_KEY" }}
                     raise RuntimeError('CutBot did not start')
                 if not live:
                     external = begin(origin, sources, '')
-                    assert external['status'] == 'awaiting_proposal' and DecisionFixture.calls == 0
+                    assert external['status'] == 'awaiting_proposal' and ModelFixture.calls == 0
                     endpoint = f'/api/rough-cuts/{external["run_id"]}'
                     frame = external['sources'][0]['sample_frames'][0]
                     assert request(origin, f'{endpoint}/samples/1/{frame}', decode=False).startswith(b'\xff\xd8')
@@ -269,12 +340,15 @@ api_key = {{ env = "OPENCODE_GO_API_KEY" }}
                 run = begin(origin, sources, 'opencode-go')
                 assert run['planner']['provider'] == 'opencode-go'
                 if not live:
-                    assert DecisionFixture.calls == 1 and run['planner']['usage']['input_tokens'] == 37
+                    assert ModelFixture.calls == 1 and run['planner']['usage']['input_tokens'] == 37
                     assert [clip['source'] for clip in run['clips']] == [3, 1]
                 movie, project = confirm(origin, run, work, live=live)
                 if not live:
-                    verify_short_shot(origin, work)
-                    assert DecisionFixture.calls == 2
+                    short_source = verify_short_shot(origin, work)
+                    assert ModelFixture.calls == 2
+                    verify_free_planner(origin, work, short_source)
+                    if dialogue:
+                        verify_dialogue(origin, work)
                 if output:
                     output.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(movie, output)
@@ -282,6 +356,7 @@ api_key = {{ env = "OPENCODE_GO_API_KEY" }}
                                   'usage': run['planner']['usage'], 'sources': [clip['source'] for clip in run['clips']],
                                   'frames': run['duration_frames'], 'project_id': project['id'],
                                   'short_shot_and_frame_review': not live,
+                                  'model_requested_review': not live, 'local_dialogue': dialogue,
                                   'export': str(output) if output else None}, indent=2))
             finally:
                 service.terminate()
@@ -296,11 +371,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--opencode-go', action='store_true', help='send one explicit live Go decision request')
     parser.add_argument('--output', type=Path, help='copy the verified MP4 to this path')
+    parser.add_argument('--dialogue', action='store_true', help='also exercise configured local Whisper via the mock planner')
     options = parser.parse_args()
+    if options.dialogue and options.opencode_go:
+        parser.error('--dialogue uses the local mock planner')
     cache = ROOT / '.cache'
     cache.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='rough-cut-', dir=cache) as work:
-        verify(Path(work), options.opencode_go, options.output)
+        verify(Path(work), options.opencode_go, options.output, options.dialogue)
 
 
 if __name__ == '__main__':

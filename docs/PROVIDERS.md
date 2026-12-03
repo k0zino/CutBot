@@ -97,9 +97,17 @@ api_key = { env = "OPENCODE_GO_API_KEY" }
 
 检查方案预览，点击「确认并导出」后，FilmCraft 创建新工程，CutBot 回读片段与音轨并检查 H.264/AAC MP4。确认记录包含来源、基线 revision、所选帧范围和原生验收结果。方案进入待确认状态，关闭对话框后可以重新打开查看。
 
+## 在工作台自主选段
+
+在「AI 粗剪」选择一个支持图片输入、标有「自主选段」的 Provider。模型先看用户要求和带帧号的截图，然后自己选择素材、剪切点与顺序。需要更多画面时，它可请求复看一次，最多四张。剪辑清单仍由 CutBot 校验，用户确认后才交给 FilmCraft 执行。一次「生成剪辑方案」最多发起两次模型请求。
+
+勾选「用本机 Whisper 转写对白」时，CutBot 会把带帧号的听写文字放进请求。临时转写音频和原始视频留在本机。该选项默认关闭，需要配置 `CUTBOT_WHISPER_CLI` 和 `CUTBOT_WHISPER_MODEL`。本机转写使用与字幕页相同的处理和并发限制。 [Whisper 设置](SUBTITLES.md)
+
+## 交给外部 Agent
+
 同一流程也可交给外部 Agent。上传时选择「外部 Agent」，把显示的任务 ID 交给 Agent。它可以在本机执行以下操作。
 
-- 读取 `GET /api/rough-cuts/{id}`，拿到估计镜头范围 `sources[].shots` 和预选截图的位置 `sample_frames`。旧任务或检测失败的素材可能省略 `shots`。
+- 读取 `GET /api/rough-cuts/{id}`，拿到估计镜头范围 `sources[].shots` 和已保存截图的位置 `sample_frames`。旧任务或检测失败的素材可能省略 `shots`。
 - 用 `GET /api/rough-cuts/{id}/samples/{source}/{frame}` 打开预选截图。用 `GET /api/rough-cuts/{id}/frames/{source}/{frame}` 复看素材内任意一帧。本机取帧不发起模型调用。
 - 用 `POST /api/rough-cuts/{id}/proposal` 提交正文 `{"expected_revision":1,"clips":[{"source":1,"in_frame":15,"out_frame":60}]}`。素材号从 1 开始，帧号按 30 fps 从 0 开始，结束帧为开区间。回到工作台「刷新方案」并确认导出。
 

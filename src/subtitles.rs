@@ -143,6 +143,10 @@ async fn lock(root: &Path, name: &str) -> Result<FileLock, SubtitleError> {
     }
 }
 
+pub async fn lock_transcription(store: &Store) -> Result<FileLock, SubtitleError> {
+    lock(&store.subtitles_dir(), ".transcribe.lock").await
+}
+
 pub async fn transcribe(config: &Config, store: &Store, name: String, language: &str, bytes: &[u8]) -> Result<Review, SubtitleError> {
     use SubtitleError::*;
     let name = name.trim();
@@ -155,7 +159,7 @@ pub async fn transcribe(config: &Config, store: &Store, name: String, language: 
     let root = store.subtitles_dir();
     // Long ASR never holds the edit/render lock. Separate processes still
     // share this one slot when pointed at the same workspace.
-    let _slot = lock(&root, ".transcribe.lock").await?;
+    let _slot = lock_transcription(store).await?;
     // Remove scratch from a killed process before accepting source media again.
     let mut entries = fs::read_dir(&root).await.map_err(|_| Storage)?;
     while let Some(entry) = entries.next_entry().await.map_err(|_| Storage)? {

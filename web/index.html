@@ -372,6 +372,10 @@
           <label>规划方式<select name="provider" id="roughCutProvider"></select></label>
           <label>模型 ID<input name="model" id="roughCutModel" maxlength="200" placeholder="使用 Provider 的默认模型"></label>
         </div>
+        <label id="roughCutDialogueOption" class="check-label" hidden>
+          <input type="checkbox" id="roughCutDialogue" name="include_dialogue" value="yes" disabled>
+          用本机 Whisper 转写对白，将文字交给所选模型
+        </label>
       </div>
       <footer class="dialog-footer"><button type="submit" id="generateRoughCut" class="button primary" data-lock>生成剪辑方案</button></footer>
     </form>

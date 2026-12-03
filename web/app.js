@@ -105,8 +105,7 @@ function readyProviders() {
 }
 
 function roughCutProviders() {
-  return readyProviders().filter(provider => provider.capabilities.vision
-    && (provider.capabilities.structured_output || provider.protocol === 'opencode-go-decision'));
+  return readyProviders().filter(provider => provider.capabilities.vision);
 }
 
 function updateControls() {
@@ -122,6 +121,7 @@ function updateControls() {
   $('#planMotion').disabled = locked || !state.data || !$('#motionScene').value;
   $('#generateModel').disabled = locked || !$('#modelProvider').value;
   $('#showRoughCut').disabled = locked || !state.data?.health.filmcraft.available;
+  $('#roughCutDialogue').disabled = locked || !$('#roughCutProvider').value;
   $('#showMarker').hidden = !!live.session || desk.engine !== 'filmcraft';
   $('#showMarker').disabled = locked || !desk.view?.sequence;
   $('#liveSource').disabled = locked || !!live.session;
@@ -1395,8 +1395,10 @@ function renderRoughCut() {
   $('#roughCutReviewTitle').textContent = pending ? '待确认方案' : '等待外部 Agent 提交方案';
   $('#roughCutRunId').hidden = pending;
   $('#roughCutRunId').textContent = run.run_id;
+  const reviewed = run.planner?.reviewed_frames?.length;
   $('#roughCutDetails').textContent = pending
-    ? `${run.name} · ${run.planner.model || '外部 Agent'} · ${run.duration_frames} 帧 / 30 fps`
+    ? [run.name, run.planner.model || '外部 Agent', `${run.duration_frames} 帧 / 30 fps`,
+       reviewed && `模型补看了 ${reviewed} 帧`].filter(Boolean).join(' · ')
     : '将任务 ID 交给已连接 CutBot 的 Agent，提交后刷新方案。';
   const items = pending ? run.clips.map(clip => {
     const source = run.sources[clip.source - 1];
@@ -1452,6 +1454,8 @@ $('#roughCutProvider').onchange = () => {
   $('#roughCutModel').disabled = !provider;
   $('#roughCutModel').value = '';
   $('#roughCutModel').placeholder = provider?.default_model || '输入支持视觉的模型 ID';
+  $('#roughCutDialogueOption').hidden = !provider;
+  updateControls();
 };
 $('#showRoughCut').onclick = () => {
   const dialog = $('#roughCutDialog');
@@ -1459,7 +1463,7 @@ $('#showRoughCut').onclick = () => {
   const select = $('#roughCutProvider');
   const selected = select.value;
   select.replaceChildren(...providers.map(provider => new Option(
-    provider.protocol === 'opencode-go-decision' ? 'OpenCode Go' : provider.id, provider.id,
+    provider.protocol === 'opencode-go-decision' ? 'OpenCode Go · 候选快选' : `${provider.id} · 自主选段`, provider.id,
   )), new Option('外部 Agent', ''));
   select.value = providers.some(provider => provider.id === selected) ? selected
     : (providers.find(provider => provider.protocol === 'opencode-go-decision')?.id || providers[0]?.id || '');
@@ -1482,7 +1486,7 @@ $('#roughCutForm').onsubmit = event => {
   }
   const form = new FormData(event.currentTarget);
   void work(async () => {
-    notice('#roughCutStatus', form.get('provider') ? '正在抽帧并请求模型生成方案…' : '正在准备素材与样帧…');
+    notice('#roughCutStatus', form.get('provider') ? '正在准备素材并请模型剪出方案…' : '正在准备素材与样帧…');
     try {
       rememberRoughCut(await api('/api/rough-cuts', { method: 'POST', body: form }));
       notice('#roughCutStatus');

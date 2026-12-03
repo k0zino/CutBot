@@ -670,6 +670,7 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
                 RoughCutError::Input(_) => (StatusCode::BAD_REQUEST, "rough_cut_input"),
                 RoughCutError::Capability => (StatusCode::BAD_REQUEST, "rough_cut_capability"),
                 RoughCutError::InvalidPlan => (StatusCode::UNPROCESSABLE_ENTITY, "rough_cut_invalid_plan"),
+                RoughCutError::InvalidReview => (StatusCode::UNPROCESSABLE_ENTITY, "rough_cut_invalid_review"),
                 RoughCutError::Missing => (StatusCode::NOT_FOUND, "rough_cut_missing"),
                 RoughCutError::Confirmation => (StatusCode::CONFLICT, "rough_cut_confirmation_required"),
                 RoughCutError::AlreadyPlanned => (StatusCode::CONFLICT, "rough_cut_already_planned"),
