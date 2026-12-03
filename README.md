@@ -31,7 +31,7 @@
 - 多 Provider 模型接入：OpenAI、Anthropic、Gemini、Azure、Vertex、OpenAI-compatible、Ollama，以及可选 Bedrock；
 - Provider 能力协商、任务路由、并发/重试/预算、密钥引用、HTTP/CLI/Web 调用与 Mock 合约测试。
 
-「新建样片」使用规则预设。「AI 粗剪」是短视频试用功能，模型根据每段视频的少量截图给出选段方案。确认后会生成可编辑的 FilmCraft 工程和 MP4。合成样片已跑通这条流程，真实素材的剪辑质量待验收。 [CutBot 怎么让 AI 剪视频](docs/AI_EDITING.md)
+「新建工程」从空白草稿开始，适合导入自己的素材。「体验示例」用内置素材和预设生成一个 6 秒的工程和 MP4，无需配置 AI。「AI 粗剪」是短视频试用功能，模型根据每段视频的少量截图给出选段方案。确认后会生成可编辑的 FilmCraft 工程和 MP4。合成样片已跑通这条流程，真实素材的剪辑质量待验收。 [CutBot 怎么让 AI 剪视频](docs/AI_EDITING.md)
 
 ## 快速开始
 
@@ -100,7 +100,7 @@ cargo run -- serve --port 8787
 ./scripts/dev-cutecube.sh
 ```
 
-该脚本使用 `.runtime/cutecube-data`，不会修改 CuteCube 用户工程或正式数据；CutBot 自动读取其中的本机 token，不打印密钥。在「偏好设置 → 引擎与工具」可显式检查 CuteCube MCP 连通性，不渲染动效或调用模型。「新建样片 → 亮点动效」需先选用途，再确认已核对的模板或 EffectCraft 方案。
+该脚本使用 `.runtime/cutecube-data`，不会修改 CuteCube 用户工程或正式数据；CutBot 自动读取其中的本机 token，不打印密钥。在「偏好设置 → 引擎与工具」可显式检查 CuteCube MCP 连通性，不渲染动效或调用模型。「体验示例 → 亮点动效」需先选用途，再确认已核对的模板或 EffectCraft 方案。
 
 连接已经运行的 CuteCube 桌面 MCP 时，改为：
 
@@ -200,7 +200,7 @@ covers/<id>/                 可选 .pcraft、取帧记录及各版 PNG
 
 切到 EffectCraft 合成可查看图层和最近一次渲染的片头预览，并编辑 `CutBot Title` 合成中唯一、未动画化且不受表达式驱动的 `Title` 文字层。写入后读回 `.ecproj`，通过成片验收才提交；旧工程与媒体进 `history/`。
 
-**新建样片 → 亮点动效**：预留 `3–6 秒 / V3`，先选用途再点「查看方案」。如「依次展示三件资源」可选免费模板 `#34`，确认金锭、钻石和铁锭后再生成。九宫格配方默认素材或时长不合适时，可选择 EffectCraft 并输入画面上的提示。它会创建同一 `.ecproj` 内的 `CutBot Highlight` 合成；在 EffectCraft 可改文字和关键帧，保存关闭后用「同步动效」重渲。查找不产生渲染和模型调用，确认方案变化时不悄悄换模板。
+**体验示例 → 亮点动效**：预留 `3–6 秒 / V3`，先选用途再点「查看方案」。如「依次展示三件资源」可选免费模板 `#34`，确认金锭、钻石和铁锭后再生成。九宫格配方默认素材或时长不合适时，可选择 EffectCraft 并输入画面上的提示。它会创建同一 `.ecproj` 内的 `CutBot Highlight` 合成；在 EffectCraft 可改文字和关键帧，保存关闭后用「同步动效」重渲。查找不产生渲染和模型调用，确认方案变化时不悄悄换模板。
 
 **提示词**：条目和修改 revision 存在本机 `prompt-library.json`。选择「填入模型测试」只复制正文到待编辑表单；必须再显式点击调用按钮才会请求已配置的 Provider。不要在提示词内保存密钥。
 

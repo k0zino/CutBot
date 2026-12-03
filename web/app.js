@@ -117,7 +117,7 @@ function updateControls() {
   const required = [['filmcraft', 'FilmCraft CLI'], ['effectcraft', 'EffectCraft CLI'], ['ffmpeg', 'FFmpeg'], ['ffprobe', 'FFprobe']];
   const missing = state.data ? required.filter(([key]) => !state.data.health[key].available).map(([, name]) => name) : [];
   $('#composeDependencies').hidden = !missing.length;
-  $('#composeRequirements').textContent = missing.length ? `生成样片需要 ${missing.join('、')}。安装后请重新打开 CutBot。` : '';
+  $('#composeRequirements').textContent = missing.length ? `生成示例需要 ${missing.join('、')}。安装后请重新打开 CutBot。` : '';
   $('#generate').disabled = locked || !state.preset || !!missing.length || (!!$('#motionScene').value && !motion.choice);
   $('#planMotion').disabled = locked || !state.data || !$('#motionScene').value;
   $('#generateModel').disabled = locked || !$('#modelProvider').value;
@@ -867,7 +867,7 @@ async function removeAudio(item) {
     notice('#libraryStatus');
     try {
       await api(`/api/library/${item.id}`, { method: 'DELETE' });
-      await reloadAfterWrite(undefined, '#libraryStatus', '已从本机素材库删除');
+      await reloadAfterWrite(undefined, '#libraryStatus', '已从共享音频库删除');
     } catch (error) { await showWriteError('#libraryStatus', error); }
   });
 }
@@ -1386,7 +1386,7 @@ $('#importForm').onsubmit = event => {
       await api(`/api/library/upload?${query}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
       $('#importDialog').close();
       $('#importForm').reset();
-      await reloadAfterWrite(undefined, '#libraryStatus', '已加入本机素材库');
+      await reloadAfterWrite(undefined, '#libraryStatus', '已加入共享音频库');
     } catch (error) { await showWriteError('#importStatus', error); }
   }, $('#importDialog'));
 };

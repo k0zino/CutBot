@@ -63,8 +63,8 @@
       <section id="projectsPage" aria-labelledby="projectsTitle">
         <header class="projects-heading">
           <h1 id="projectsTitle">我的工程 <span id="projectCount"></span></h1>
-          <button class="button secondary" type="button" data-compose disabled>新建样片</button>
-          <button class="button primary" type="button" id="newProject" data-lock disabled><svg class="icon"><use href="#i-plus"/></svg>新建工程</button>
+          <button class="button text-button" type="button" data-compose title="用内置素材生成一个 6 秒的示例工程" disabled>体验示例</button>
+          <button class="button primary" type="button" id="newProject" title="创建空白工程，导入自己的素材" data-lock disabled><svg class="icon"><use href="#i-plus"/></svg>新建工程</button>
         </header>
         <div class="projects-tools">
           <label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="projectSearch" type="search" placeholder="搜索工程" aria-label="搜索工程"></label>
@@ -308,7 +308,7 @@
                 <a class="button compact secondary" href="https://www.getartcraft.com/apps/effectcraft" target="_blank" rel="noopener noreferrer" aria-label="打开 EffectCraft 官网下载页">官网下载</a>
               </div>
             </div>
-            <p class="hint engine-note">生成样片需要两者的 CLI。可用 ArtCraft Launcher 或系统包管理器安装，macOS 的 CLI 需另装。安装或更新后请重新打开 CutBot。原生工程格式与 PR / AE 不同。</p>
+            <p class="hint engine-note">生成示例需要两者的 CLI。可用 ArtCraft Launcher 或系统包管理器安装，macOS 的 CLI 需另装。安装或更新后请重新打开 CutBot。原生工程格式与 PR / AE 不同。</p>
             <h3 class="engine-health-heading">本机检测</h3>
             <div id="health" class="boxed-list" aria-live="polite"></div>
           </section>
@@ -444,14 +444,14 @@
   </dialog>
 
   <dialog id="composeDialog" class="dialog compose-dialog" aria-labelledby="composeTitle">
-    <header class="dialog-header"><div><h2 id="composeTitle">新建样片</h2><p>使用测试底片生成原生工程和 MP4，不调用模型。</p></div><button type="button" data-close="composeDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <header class="dialog-header"><div><h2 id="composeTitle">体验示例</h2><p>用内置素材和所选风格生成 6 秒短片，保存为可编辑的工程和 MP4。无需配置 AI。</p></div><button type="button" data-close="composeDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
     <form id="composeForm">
       <div class="dialog-body stack">
         <div id="composeDependencies" class="notice" hidden>
           <p id="composeRequirements" role="status"></p>
           <button type="button" id="showEngineDownloads" class="button compact secondary">查看安装推荐</button>
         </div>
-        <div class="field-row"><label>工程名称<input id="projectName" value="CutBot 剪辑样片" maxlength="120" required></label><label>片头文字<input id="projectTitle" value="CUTBOT" maxlength="160"></label></div>
+        <div class="field-row"><label>工程名称<input id="projectName" value="CutBot 示例工程" maxlength="120" required></label><label>片头文字<input id="projectTitle" value="CUTBOT" maxlength="160"></label></div>
         <section aria-labelledby="presetLabel"><h3 id="presetLabel">风格预设</h3><div id="presetList" class="presets"></div></section>
         <div class="field-row"><label>配乐<select id="musicSelect"></select></label><label>音效<select id="sfxSelect"></select></label></div>
         <details class="advanced motion-guide">
@@ -475,19 +475,19 @@
         <details class="advanced"><summary>工程备注</summary><label class="advanced-fields">备注 <span class="hint">只保存，不参与生成</span><textarea id="projectBrief" rows="2"></textarea></label></details>
         <p id="composeStatus" class="notice" role="status" aria-live="polite" hidden></p>
       </div>
-      <footer class="dialog-footer"><button type="button" class="button text-button" data-close="composeDialog">取消</button><button type="submit" id="generate" class="button primary">生成样片</button></footer>
+      <footer class="dialog-footer"><button type="button" class="button text-button" data-close="composeDialog">取消</button><button type="submit" id="generate" class="button primary">生成示例工程</button></footer>
     </form>
   </dialog>
 
   <dialog id="importDialog" class="dialog" aria-labelledby="importTitle">
-    <header class="dialog-header"><div><h2 id="importTitle">导入音频</h2><p>文件存入本机素材库，可在新建样片时选择。</p></div><button type="button" data-close="importDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <header class="dialog-header"><div><h2 id="importTitle">导入音频</h2><p>文件存入共享音频库，可用作示例工程的配乐或音效。</p></div><button type="button" data-close="importDialog" class="tool" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button></header>
     <form id="importForm">
       <div class="dialog-body stack">
         <label>音频文件<input id="audioFile" type="file" accept="audio/*,.wav,.mp3,.ogg,.flac,.aac,.m4a" required></label>
         <div class="field-row"><label>类型<select id="uploadKind"><option value="music">配乐</option><option value="sfx">音效</option></select></label><label>标签<input id="uploadTags" placeholder="多个标签用逗号隔开"></label></div>
         <p id="importStatus" class="notice" role="status" hidden></p>
       </div>
-      <footer class="dialog-footer"><span class="hint">单个文件不超过 256 MiB</span><button type="submit" id="uploadAudio" class="button primary" data-lock>加入素材库</button></footer>
+      <footer class="dialog-footer"><span class="hint">单个文件不超过 256 MiB</span><button type="submit" id="uploadAudio" class="button primary" data-lock>加入音频库</button></footer>
     </form>
   </dialog>
 
