@@ -4,11 +4,11 @@ const { createInterface } = require('node:readline');
 
 const SESSION_HEADER = 'x-cutbot-desktop-session';
 
-async function startCore({ binary, workspace, dataDir }) {
+async function startCore({ binary, workspace, dataDir, extraEnv = {} }) {
   const key = randomBytes(32).toString('hex');
   const child = spawn(binary, ['serve-desktop'], {
     cwd: workspace,
-    env: { ...process.env, CUTBOT_ROOT: workspace, CUTBOT_DATA_DIR: dataDir },
+    env: { ...process.env, CUTBOT_ROOT: workspace, CUTBOT_DATA_DIR: dataDir, ...extraEnv },
     windowsHide: true,
     // Don't relay raw configuration/engine diagnostics to the desktop session.
     stdio: ['pipe', 'pipe', 'ignore'],
@@ -35,7 +35,7 @@ async function startCore({ binary, workspace, dataDir }) {
     exited.then(() => {
       clearTimeout(timer);
       reader.close();
-      reject(new Error('Rust 核心未能启动。请检查 FFmpeg 和 CutBot 配置。'));
+      reject(new Error('Rust 核心未能启动。请检查 CutBot 配置和本机引擎。'));
     });
     child.stdin.write(`${key}\n`);
   });

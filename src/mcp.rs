@@ -105,7 +105,7 @@ async fn call_tool(state: &Arc<AppState>, params: &Value) -> Result<Value, (i64,
         }
     };
     if name == "rough_cut_frame" {
-        return Ok(json!({"content":[result],"isError":false}));
+        return Ok(json!({"content":result,"isError":false}));
     }
     Ok(json!({
         "content": [{"type": "text", "text": serde_json::to_string(&result).unwrap_or_else(|_| "{\"error\":\"unserializable result\"}".into())}],
@@ -116,30 +116,50 @@ async fn call_tool(state: &Arc<AppState>, params: &Value) -> Result<Value, (i64,
 
 async fn dispatch(state: &Arc<AppState>, name: &str, arguments: Map<String, Value>) -> anyhow::Result<Value> {
     match name {
-        "get_rough_cut" | "rough_cut_frame" | "propose_rough_cut" => {
+        "get_rough_cut" | "rough_cut_frame" | "propose_rough_cut" | "submit_cut_review" => {
             use crate::rough_cut;
-            use base64::{Engine, engine::general_purpose::STANDARD};
             let id = Uuid::parse_str(&required_string(&arguments, "run_id", 36, 36)?)?;
             match name {
                 "get_rough_cut" => {
-                    check_keys(&arguments, &["run_id"])?;
-                    Ok(serde_json::to_value(rough_cut::get(state, id).await?)?)
+                    check_keys(&arguments, &["run_id","full"])?;
+                    let full = arguments.get("full").map(|v|serde_json::from_value(v.clone())).transpose()?.unwrap_or(false);
+                    rough_cut::agent::reply(state,id,rough_cut::get(state,id).await?,full).await
                 }
                 "rough_cut_frame" => {
-                    check_keys(&arguments, &["run_id", "source", "frame"])?;
-                    anyhow::ensure!(arguments.contains_key("source") && arguments.contains_key("frame"), "source and frame required");
-                    let source = integer(&arguments, "source", 1, 1, 4)? as usize;
-                    let frame = integer(&arguments, "frame", 0, 0, 2700)?;
-                    let bytes = rough_cut::inspect_frame(state, id, source, frame).await?;
-                    Ok(json!({"type":"image","mimeType":"image/jpeg","data":STANDARD.encode(bytes)}))
+                    check_keys(&arguments, &["run_id", "source", "frame", "frames","detail"])?;
+                    anyhow::ensure!(arguments.contains_key("source"), "source required");
+                    let source = integer(&arguments, "source", 1, 0, 8)? as usize;
+                    let frames = match (arguments.get("frame"), arguments.get("frames")) {
+                        (Some(f),None) => vec![serde_json::from_value(f.clone())?],
+                        (None,Some(list)) => serde_json::from_value::<Vec<i64>>(list.clone())?,
+                        _ => anyhow::bail!("provide frame or frames"),
+                    };
+                    let detail=arguments.get("detail").map(|v|serde_json::from_value(v.clone())).transpose()?;
+                    rough_cut::agent::images(state,id,source,&frames,detail).await
                 }
                 _ => {
                     let mut args = arguments;
                     args.remove("run_id");
+                    if name=="submit_cut_review" {
+                        let input=serde_json::from_value(Value::Object(args))?;
+                        return rough_cut::agent::reply(state,id,rough_cut::review::submit(state,id,input).await?,false).await;
+                    }
                     let proposal = serde_json::from_value(Value::Object(args))?;
-                    Ok(serde_json::to_value(rough_cut::submit(state, id, proposal).await?)?)
+                    rough_cut::agent::reply(state,id,rough_cut::submit(state,id,proposal).await?,false).await
                 }
             }
+        }
+        "get_dialogue_task" => {
+            check_keys(&arguments, &["task_id","project_id","expected_revision"])?;
+            let id = Uuid::parse_str(&required_string(&arguments,"task_id",36,36)?)?;
+            crate::dialogue::status(state,write_target(&arguments)?,Some(id)).await
+        }
+        "propose_dialogue_cut" => {
+            let target = write_target(&arguments)?;
+            let mut args = arguments;
+            args.remove("project_id");
+            let proposal = serde_json::from_value(Value::Object(args))?;
+            crate::dialogue::propose(state,target.project_id,proposal,Actor::Ai).await
         }
         "get_project_context" => {
             check_keys(&arguments, &["project_id"])?;
@@ -285,6 +305,11 @@ fn project_schema(mut properties: Value, write_required: Option<&[&str]>) -> Val
 
 fn tools() -> Vec<Value> {
     vec![
+        tool("get_dialogue_task", "读取用户在口播改片中分享的任务、对白和低音量区间。帧从 0 开始，结束帧不含。", project_schema(
+            json!({"task_id":{"type":"string","format":"uuid"}}), Some(&["task_id"])), true, false),
+        tool("propose_dialogue_cut", "在一个低音量区间内提议删除 [start_frame,end_frame)，生成待试听的音画联动剪辑副本。必须由用户在工作台确认才能改原件。", project_schema(
+            json!({"task_id":{"type":"string","format":"uuid"},"start_frame":{"type":"integer","minimum":0},
+                "end_frame":{"type":"integer","minimum":1}}), Some(&["task_id","start_frame","end_frame"])), false, false),
         tool("get_project_context", "读取指定或当前 CutBot 工程、revision、最近操作、引擎状态和 Provider 摘要。只读，不调用模型。", project_schema(json!({}), None), true, false),
         tool("list_audio_library", "按类型和关键词检索本机配乐/音效库。只读。", json!({
             "type":"object","additionalProperties":false,
@@ -312,21 +337,19 @@ fn tools() -> Vec<Value> {
             "properties":{"query":{"type":"string","minLength":1,"maxLength":120}}
         }), true, true),
         tool("list_model_providers", "列出本机模型 Provider 的配置状态和能力。不返回密钥，不发起模型请求。", json!({"type":"object","additionalProperties":false,"properties":{}}), true, false),
-        tool("get_rough_cut", "读取用户在 CutBot 准备的任务、剪辑要求、已选技能及样帧位置。", json!({
-            "type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string"}}
+        tool("submit_cut_review",crate::rough_cut::review::HELP,crate::rough_cut::review::schema(),false,false),
+        tool("get_rough_cut", "读待剪任务或回执。cuts 为镜头切换帧，导出检查对应 verified_revision。full=true 读取完整记录。", json!({
+            "type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string"},"full":{"type":"boolean"}}
         }), true, false),
-        tool("rough_cut_frame", "查看任务中的实际画面。素材从 1 编号，帧从 0 开始，30 fps。", json!({
-            "type":"object","additionalProperties":false,"required":["run_id","source","frame"],
-            "properties":{"run_id":{"type":"string"},"source":{"type":"integer"},"frame":{"type":"integer"}}
+        tool("rough_cut_frame", "用 frames 批量看同一素材，或用 frame 看单帧。批量图前列出对应帧号。素材 0 为审片成片。高清 detail 选长边 edge 和可选原图像素 rect=[左,上,宽,高]，最多12帧及1200万总像素。", json!({
+            "type":"object","additionalProperties":false,"required":["run_id","source"],
+            "properties":{"run_id":{"type":"string"},"source":{"type":"integer"},"frame":{"type":"integer"},
+            "detail":{"type":"object","required":["edge"],"additionalProperties":false,"properties":{
+                "edge":{"type":"integer","minimum":32,"maximum":1920},
+                "rect":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":0}}}},
+            "frames":{"type":"array","minItems":1,"maxItems":17,"items":{"type":"integer"}}}
         }), true, false),
-        tool("propose_rough_cut", "提交选段，结束帧不含在内。由用户回 CutBot 确认后才执行。", json!({
-            "type":"object","additionalProperties":false,"required":["run_id","expected_revision","clips"],
-            "properties":{"run_id":{"type":"string"},"expected_revision":{"type":"integer"},
-                "clips":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object",
-                    "additionalProperties":false,"required":["source","in_frame","out_frame"],
-                    "properties":{"source":{"type":"integer"},"in_frame":{"type":"integer"},"out_frame":{"type":"integer"}}
-                }}}
-        }), false, false),
+        tool("propose_rough_cut", crate::rough_cut::PROPOSAL_HELP, crate::rough_cut::proposal_schema(), false, false),
         tool("get_operation_log", "读取指定或当前工程最近的操作日志、revision 和人工/AI 操作来源。只读。", project_schema(json!({
             "limit":{"type":"integer","minimum":1,"maximum":100,"default":20}
         }), None), true, false),

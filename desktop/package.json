@@ -10,12 +10,14 @@
     "node": ">=22.12.0"
   },
   "scripts": {
+    "icons": "node scripts/build-icons.cjs",
     "start": "node scripts/dev.cjs",
     "pack": "node scripts/pack.mjs",
-    "test": "node scripts/build-core.cjs && node --test test/core.test.cjs"
+    "test": "node scripts/build-core.cjs && node --test test/core.test.cjs test/magpie.test.cjs test/ui-preferences.test.cjs"
   },
   "devDependencies": {
     "@electron/packager": "20.3.0",
-    "electron": "45.5.0"
+    "electron": "45.5.0",
+    "playwright-core": "1.62.1"
   }
 }

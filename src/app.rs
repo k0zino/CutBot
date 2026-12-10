@@ -141,13 +141,23 @@ impl AppState {
     }
 
     pub async fn bootstrap(&self, project_id: Option<Uuid>) -> anyhow::Result<Bootstrap> {
-        let project = self.store.project_or_current(project_id).await?;
+        let mut warnings = Vec::new();
+        let project = match self.store.project_or_current(project_id).await {
+            Ok(project) => project,
+            Err(error) if project_id.is_none() => { warnings.push(format!("默认工程无法读取：{error}")); None }
+            Err(error) => return Err(error),
+        };
         let operations = match &project {
-            Some(project) => self.store.operations(project.id).await?.into_iter()
-                .filter(|operation| operation.revision <= project.revision).collect(),
+            Some(project) => {
+                let (operations, damaged) = self.store.operations_with_warnings(project.id).await?;
+                warnings.extend(damaged);
+                operations.into_iter().filter(|operation| operation.revision <= project.revision).collect()
+            }
             None => vec![],
         };
-        let projects = self.store.projects().await?.into_iter()
+        let (all, unreadable) = self.store.projects_with_warnings().await?;
+        warnings.extend(unreadable);
+        let projects = all.into_iter()
             .filter(|project| project.status == ProjectStatus::Ready || project.is_blank())
             .map(|project| ProjectSummary {
                 id: project.id, revision: project.revision, status: project.status,
@@ -164,6 +174,7 @@ impl AppState {
             projects,
             operations,
             health: self.health(),
+            warnings,
         })
     }
 
@@ -355,10 +366,12 @@ impl AppState {
         let preview = manifest.artifact("preview_image").cloned().ok_or_else(|| anyhow::anyhow!("preview image is missing"))?;
         let export = manifest.artifact("preview_video").cloned().ok_or_else(|| anyhow::anyhow!("preview video is missing"))?;
         let project_dir = self.store.project_dir(manifest.id);
-        let history = project_dir.join("history").join(format!("revision-{}", manifest.revision + 1));
         let staging = project_dir.join(format!(".render-{}", Uuid::new_v4()));
         tokio::fs::create_dir(&staging).await?;
-        let mut installed = Vec::new();
+        // Some artifacts must be installed before the rest can be produced: FilmCraft
+        // reads the title movie at its registered path. The session journals each
+        // install first, so an interruption is recoverable and a failure is undone here.
+        let mut session = self.store.begin_edit(&manifest).await?;
         let mut title_edit = None;
         let rendered = async {
             if !matches!(change, RenderChange::Timeline) {
@@ -382,55 +395,54 @@ impl AppState {
                     source.path.clone()
                 };
                 effectcraft::render_project(&self.config, &render_source, &new_movie, &new_title_preview).await?;
-                // FilmCraft references the stable title path. Restore it if the final render fails QA.
-                install_with_history(&new_movie, &movie.path, &history, &mut installed).await?;
-                install_with_history(&new_title_preview, &title_preview.path, &history, &mut installed).await?;
+                session.install(&new_movie, &movie.path).await?;
+                session.install(&new_title_preview, &title_preview.path).await?;
                 if let Some(highlight) = manifest.artifact("effectcraft_highlight") {
                     let new_highlight = staging.join("highlight-alpha.mov");
                     effectcraft::render_highlight(&self.config, &render_source, &new_highlight).await?;
                     let spec = overlay_spec(self.preset(&manifest.preset_id)?, HIGHLIGHT_END - HIGHLIGHT_START)?;
                     media::verify_overlay(&self.config, &new_highlight, spec).await?;
-                    install_with_history(&new_highlight, &highlight.path, &history, &mut installed).await?;
+                    session.install(&new_highlight, &highlight.path).await?;
                 }
             }
             let new_preview = staging.join("preview.png");
             let new_export = staging.join("final.mp4");
+            let native_sha256 = crate::store::verified_hash(&filmcraft_project.path).await?;
             let duration = filmcraft::refresh_outputs(&self.config, &filmcraft_project.path, &new_preview, &new_export).await?;
-            install_with_history(&new_preview, &preview.path, &history, &mut installed).await?;
-            install_with_history(&new_export, &export.path, &history, &mut installed).await?;
+            if crate::store::verified_hash(&filmcraft_project.path).await? != native_sha256 {
+                return Err(StateError::NativeConflict.into());
+            }
+            session.install(&new_preview, &preview.path).await?;
+            session.install(&new_export, &export.path).await?;
             if let Some((source, staged, previous)) = &title_edit {
                 // A desktop save during rendering invalidates the staged edit.
                 if tokio::fs::read(source).await? != *previous {
                     return Err(StateError::NativeConflict.into());
                 }
-                install_with_history(staged, source, &history, &mut installed).await?;
+                session.install(staged, source).await?;
             }
-            Ok::<_, anyhow::Error>(duration)
+            Ok::<_, anyhow::Error>((duration, native_sha256))
         }.await;
-        if let Some((_, staged, _)) = title_edit { let _ = tokio::fs::remove_file(staged).await; }
         let _ = tokio::fs::remove_dir_all(&staging).await;
-        manifest.duration_ticks = match rendered {
-            Ok(duration) => duration,
+        let (duration, native_sha256) = match rendered {
+            Ok(result) => result,
             Err(error) => {
-                let mut failures = Vec::new();
-                for (path, backup) in installed.into_iter().rev() {
-                    if let Err(restore) = restore_from_history(backup, &path).await {
-                        failures.push(format!("{}: {restore}", path.display()));
-                    }
-                }
-                return if failures.is_empty() { Err(error) }
-                    else { Err(error.context(format!("could not restore artifacts: {}", failures.join("; ")))) };
+                if let Some((_, staged, _)) = title_edit { let _ = tokio::fs::remove_file(staged).await; }
+                return match session.rollback().await {
+                    Ok(()) => Err(error),
+                    Err(restore) => Err(error.context(format!("could not restore artifacts: {restore}"))),
+                };
             }
         };
+        manifest.duration_ticks = duration;
         let (kind, summary, title_change) = match change {
             RenderChange::Timeline => ("timeline.render", "已从 .fcproj 重新生成并验收成片", None),
             RenderChange::SyncEffect => ("effectcraft.sync", "已从 .ecproj 重渲动效并验收成片", None),
             RenderChange::Title { before, after } => ("effectcraft.title.edit", "已修改原生片头文字并验收成片", Some(json!({"before":before,"after":after}))),
         };
-        let mut payload = json!({"filmcraft":filmcraft_project.path,"preview":preview.path,"export":export.path,"history":history});
+        let mut payload = json!({"filmcraft":filmcraft_project.path,"preview":preview.path,"export":export.path,"native_sha256":native_sha256});
         if let Some(title_change) = title_change { payload["title_change"] = title_change; }
-        let (manifest, _) = self.store.record(manifest, actor, kind, summary, payload).await?;
-        Ok(manifest)
+        session.commit(manifest, actor, kind, summary.into(), payload).await
     }
 
     pub async fn add_marker_as(&self, target: ProjectTarget, actor: Actor, request: MarkerRequest) -> anyhow::Result<ProjectManifest> {
@@ -441,12 +453,26 @@ impl AppState {
             "invalid marker name or comment length");
         let native = manifest.native.filmcraft.as_ref().ok_or_else(|| anyhow::anyhow!("FilmCraft project is missing"))?;
         let author = match actor { Actor::Ai => "CutBot Agent Review", _ => "CutBot Human Review" };
-        let result = filmcraft::add_marker(&self.config, &native.path, &request, author).await?;
-        let (manifest, _) = self.store.record(
-            manifest, actor, "timeline.marker.add",
-            format!("写入审阅标记「{}」", request.name), json!({"request":request,"result":result}),
-        ).await?;
-        Ok(manifest)
+        // Write a staged copy so the registered timeline keeps a verified backup and the
+        // marker can be rolled back like any other commit.
+        let dir = self.store.project_dir(manifest.id);
+        let original = crate::edits::managed_file(&dir, &native.path).await?;
+        let before = tokio::fs::read(&original).await?;
+        let staged = tempfile::Builder::new().suffix(".fcproj").tempfile_in(&dir)?.into_temp_path();
+        tokio::fs::copy(&original, &staged).await?;
+        let result = match filmcraft::add_marker(&self.config, &staged, &request, author).await {
+            Ok(result) => result,
+            Err(error) => { let _ = tokio::fs::remove_file(&staged).await; return Err(error); }
+        };
+        if tokio::fs::read(&original).await? != before {
+            let _ = tokio::fs::remove_file(&staged).await;
+            return Err(StateError::NativeConflict.into());
+        }
+        let id = manifest.id;
+        self.store.record_with_replacements(manifest, actor, "timeline.marker.add",
+            format!("写入审阅标记「{}」", request.name),
+            json!({"request":request,"result":result}), &[(staged.to_path_buf(), original)]).await?;
+        self.store.project(id).await
     }
 
     pub async fn upload_audio(&self, kind: AudioKind, name: String, tags: Vec<String>, extension: String, bytes: &[u8]) -> anyhow::Result<AudioItem> {
@@ -535,29 +561,4 @@ fn select_audio<'a>(library: &'a [AudioItem], id: Option<Uuid>, fallback: &'a Au
     let Some(id) = id else { return Ok(fallback); };
     library.iter().find(|item| item.id == id && item.kind == fallback.kind)
         .ok_or_else(|| anyhow::anyhow!("selected {:?} item not found: {id}", fallback.kind))
-}
-
-async fn install_with_history(source: &Path, target: &Path, history: &Path, installed: &mut Vec<(PathBuf, Option<PathBuf>)>) -> anyhow::Result<()> {
-    tokio::fs::create_dir_all(history).await?;
-    let backup = history.join(target.file_name().ok_or_else(|| anyhow::anyhow!("artifact has no filename"))?);
-    anyhow::ensure!(!backup.exists(), "history already contains {}; recover the earlier render before retrying", backup.display());
-    let backup = if target.exists() {
-        tokio::fs::rename(target, &backup).await?;
-        Some(backup)
-    } else { None };
-    if let Err(error) = tokio::fs::rename(source, target).await {
-        if let Some(backup) = &backup { tokio::fs::rename(backup, target).await?; }
-        return Err(error.into());
-    }
-    installed.push((target.to_path_buf(), backup));
-    Ok(())
-}
-
-async fn restore_from_history(backup: Option<PathBuf>, target: &Path) -> anyhow::Result<()> {
-    if let Some(backup) = backup {
-        tokio::fs::rename(backup, target).await?;
-    } else if target.exists() {
-        tokio::fs::remove_file(target).await?;
-    }
-    Ok(())
 }

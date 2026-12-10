@@ -1,8 +1,10 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use async_trait::async_trait;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{header::{HeaderName, HeaderValue}, StatusCode};
-use serde_json::{Map, Value};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
 use super::{anthropic, config::{Protocol, ProviderConfig}, error::ProviderError, gemini, ollama, openai, opencode_go, secrets::{redact, Secret}, types::{ContentBlock, ModelRequest, ModelResponse}, ModelProvider, ProviderCapabilities};
 
@@ -62,11 +64,15 @@ pub enum ResponseParser {
 
 impl HttpProvider {
     pub fn new(config: ProviderConfig) -> Result<Self, ProviderError> {
+        let local = reqwest::Url::parse(config.base_url()).ok()
+            .and_then(|url| url.host_str().map(|host| matches!(host, "127.0.0.1" | "localhost" | "::1")))
+            .unwrap_or(false);
         let builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.timeout_seconds))
             .redirect(reqwest::redirect::Policy::none());
         #[cfg(test)]
         let builder = builder.no_proxy();
+        let builder = if local { builder.no_proxy() } else { builder };
         let client = builder.build()
             .map_err(|error| ProviderError::Configuration(error.to_string()))?;
         Ok(Self { config, client })
@@ -110,6 +116,9 @@ impl ModelProvider for HttpProvider {
             Protocol::BedrockConverse => return Err(ProviderError::Configuration("Bedrock is not an HTTP adapter".into())),
         };
         let mut http = self.client.post(&spec.url).json(&spec.body);
+        if !spec.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("user-agent")) {
+            http = http.header(reqwest::header::USER_AGENT, concat!("CutBot/", env!("CARGO_PKG_VERSION")));
+        }
         for (name, value) in &spec.headers {
             let name = HeaderName::from_bytes(name.as_bytes()).map_err(|error| ProviderError::Configuration(error.to_string()))?;
             let value = HeaderValue::from_str(value).map_err(|_| ProviderError::Authentication("credential contains invalid HTTP header characters".into()))?;
@@ -154,6 +163,53 @@ impl ModelProvider for HttpProvider {
             provider: self.config.id.clone(), model: model.into(), text, tool_calls,
             usage, finish_reason, request_id,
         })
+    }
+
+    async fn generate_image(&self, model: &str, prompt: &str) -> Result<Vec<u8>, ProviderError> {
+        let mut url = reqwest::Url::parse(self.config.base_url())
+            .map_err(|_| ProviderError::Configuration("invalid image endpoint".into()))?;
+        url.path_segments_mut().map_err(|_| ProviderError::Configuration("invalid image endpoint".into()))?
+            .pop_if_empty().extend(["images", "generations"]);
+        let auth = ResolvedAuth::resolve(&self.config)?;
+        let request = self.client.post(url).json(&json!({
+            "model": model, "prompt": prompt, "n": 1, "size": "1536x1024", "quality": "low",
+            "output_format": "png", "background": "opaque",
+        }))
+        .header(reqwest::header::USER_AGENT, concat!("CutBot/", env!("CARGO_PKG_VERSION")));
+        let request = if self.config.protocol == Protocol::OpenAiCompatible && self.config.id.starts_with("magpie-") {
+            request.bearer_auth(super::magpie::CLIENT_NAME)
+        } else if self.config.protocol == Protocol::OpenAiCompatible && self.config.api_key.is_none() && self.config.access_token.is_none() {
+            request
+        } else {
+            request.bearer_auth(auth.api_key()?)
+        };
+        let mut response = request.send().await.map_err(|_| ProviderError::Network("image endpoint request failed".into()))?;
+        // Keep upstream content out of errors, including any echoed inputs or credentials.
+        let status = response.status();
+        if !status.is_success() {
+            let message = format!("image endpoint returned HTTP {status}");
+            return Err(match status {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ProviderError::Authentication(message),
+                StatusCode::TOO_MANY_REQUESTS => ProviderError::RateLimit { message, retry_after: None },
+                status if status.is_server_error() => ProviderError::Server { message, retry_after: None },
+                _ => ProviderError::InvalidRequest(message),
+            });
+        }
+        const LIMIT: usize = 24 * 1024 * 1024;
+        let invalid_image = || ProviderError::Decode("image endpoint did not return one bounded base64 PNG".into());
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| ProviderError::Network("image response was interrupted".into()))? {
+            if chunk.len() > LIMIT - body.len() { return Err(invalid_image()); }
+            body.extend_from_slice(&chunk);
+        }
+        #[derive(Deserialize)]
+        struct Image { b64_json: String }
+        #[derive(Deserialize)]
+        struct Images { data: [Image; 1] }
+        let Images { data: [image] } = serde_json::from_slice(&body).map_err(|_| invalid_image())?;
+        let png = STANDARD.decode(image.b64_json).map_err(|_| invalid_image())?;
+        if !png.starts_with(b"\x89PNG\r\n\x1a\n") { return Err(invalid_image()); }
+        Ok(png)
     }
 }
 

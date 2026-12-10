@@ -162,6 +162,45 @@ async fn openai_compatible_allows_anonymous_local_endpoint() {
 }
 
 #[tokio::test]
+async fn magpie_discovered_provider_identifies_cutbot_without_a_secret() {
+    let server = MockServer::start(vec![reply(StatusCode::OK, json!({
+        "choices":[{"message":{"content":"qoder ok"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":7,"completion_tokens":4}
+    }))]).await;
+    let mut config = ProviderConfig::new("magpie-qoder-cn-fast-0123456789ab", Protocol::OpenAiCompatible, &server.url, "");
+    config.api_key = None;
+    config.default_model = Some("qoder-cn/fast".into());
+    let registry = registry(config);
+    let mut request = ModelRequest::prompt("qoder-cn/fast", "test");
+    request.cache_key = Some("project-session-1".into());
+    let response = registry.session("magpie-qoder-cn-fast-0123456789ab", RunBudget::single_call(32)).unwrap()
+        .generate(request).await.unwrap();
+    assert_eq!(response.text, "qoder ok");
+    let requests = server.requests().await;
+    assert_eq!(requests[0].headers["authorization"], "Bearer magpie-cutbot");
+    assert_eq!(requests[0].headers["x-magpie-session"], "project-session-1");
+    assert!(requests[0].headers["user-agent"].to_str().unwrap().starts_with("CutBot/"));
+}
+
+#[tokio::test]
+async fn magpie_image_provider_uses_the_images_endpoint_and_caller_label() {
+    let server = MockServer::start(vec![reply(StatusCode::OK, json!({
+        "data":[{"b64_json":"iVBORw0KGgo="}]
+    }))]).await;
+    let mut config = ProviderConfig::new("magpie-codex-image-test", Protocol::OpenAiCompatible, &server.url, "");
+    config.api_key = None;
+    config.default_model = None;
+    config.image_generation_model = Some("codex/gpt-image-2".into());
+    let registry = registry(config);
+    let png = registry.generate_image("magpie-codex-image-test", "codex/gpt-image-2", "cover").await.unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let requests = server.requests().await;
+    assert_eq!(requests[0].uri, "/images/generations");
+    assert_eq!(requests[0].headers["authorization"], "Bearer magpie-cutbot");
+    assert_eq!(requests[0].body["model"], "codex/gpt-image-2");
+}
+
+#[tokio::test]
 async fn anthropic_native_headers_tools_and_cache_usage() {
     let server = MockServer::start(vec![reply(StatusCode::OK, json!({
         "content":[{"type":"text","text":"可以"},{"type":"tool_use","id":"tool-1","name":"apply_edit_ops","input":{"ops":[]}}],

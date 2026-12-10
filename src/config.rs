@@ -13,8 +13,13 @@ pub struct Config {
     pub filmcraft: InstalledCraft,
     pub effectcraft: InstalledCraft,
     pub photocraft: InstalledCraft,
+    pub gimp: InstalledCraft,
     pub whisper_cli: Option<PathBuf>,
     pub whisper_model: Option<PathBuf>,
+    pub diarize_cli: Option<PathBuf>,
+    pub diarize_model: Option<PathBuf>,
+    pub tts_cli: Option<PathBuf>,
+    pub tts_model_dir: Option<PathBuf>,
     pub cutecube: Option<CuteCubeConfig>,
 }
 
@@ -99,6 +104,7 @@ pub struct Health {
     pub filmcraft: CraftHealth,
     pub effectcraft: CraftHealth,
     pub photocraft: CraftHealth,
+    pub gimp: CraftHealth,
     pub cutecube: CuteCubeHealth,
 }
 
@@ -112,14 +118,29 @@ impl Config {
         let ffmpeg = locations.executable("FFMPEG", "ffmpeg").unwrap_or_else(|| PathBuf::from("ffmpeg"));
         let ffprobe = locations.executable("FFPROBE", "ffprobe").unwrap_or_else(|| PathBuf::from("ffprobe"));
         let whisper_cli = locations.executable("CUTBOT_WHISPER_CLI", "whisper-cli");
-        let (filmcraft, effectcraft, photocraft) = tokio::join!(
+        let tts_name = if cfg!(windows) { "sherpa-onnx-offline-tts.exe" } else { "sherpa-onnx-offline-tts" };
+        let tts_path = locations.executable("CUTBOT_TTS_CLI", "sherpa-onnx-offline-tts");
+        let tts_cli = if env::var_os("CUTBOT_TTS_CLI").is_some_and(|v| !v.is_empty()) {
+            tts_path
+        } else {
+            env::current_exe().ok().and_then(|exe| {
+                let bundled = exe.parent()?.join("sherpa-onnx").join("bin").join(tts_name);
+                engines::is_executable(&bundled).then_some(bundled)
+            }).or(tts_path)
+        };
+        let (filmcraft, effectcraft, photocraft, gimp) = tokio::join!(
             engines::discover(&root, &locations, engines::FILM),
             engines::discover(&root, &locations, engines::EFFECT),
             engines::discover(&root, &locations, engines::PHOTO),
+            engines::discover(&root, &locations, engines::GIMP),
         );
         let whisper_model = env::var_os("CUTBOT_WHISPER_MODEL").map(PathBuf::from);
+        let diarize_cli = env::var_os("CUTBOT_DIARIZE_CLI").map(PathBuf::from);
+        let diarize_model = env::var_os("CUTBOT_DIARIZE_MODEL").map(PathBuf::from);
+        let tts_model_dir = env::var_os("CUTBOT_TTS_MODEL_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+            .map(std::path::absolute).transpose()?;
         let cutecube = CuteCubeConfig::from_env(&root);
-        Ok(Self { root, data_dir, ffmpeg, ffprobe, filmcraft, effectcraft, photocraft, whisper_cli, whisper_model, cutecube })
+        Ok(Self { root, data_dir, ffmpeg, ffprobe, filmcraft, effectcraft, photocraft, gimp, whisper_cli, whisper_model, diarize_cli, diarize_model, tts_cli, tts_model_dir, cutecube })
     }
 
     pub fn health(&self) -> Health {
@@ -130,6 +151,7 @@ impl Config {
             filmcraft: self.filmcraft.health.clone(),
             effectcraft: self.effectcraft.health.clone(),
             photocraft: self.photocraft.health.clone(),
+            gimp: self.gimp.health.clone(),
             cutecube: if self.cutecube.is_some() { CuteCubeStatus::Unchecked } else { CuteCubeStatus::NotConfigured }.into(),
         }
     }

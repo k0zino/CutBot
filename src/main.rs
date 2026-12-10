@@ -4,11 +4,14 @@ mod app;
 mod config;
 mod covers;
 mod domain;
+mod dialogue;
 mod edits;
 mod engines;
 mod handoffs;
+mod history;
 mod mcp;
 mod motion;
+mod narration;
 mod presets;
 mod project_media;
 mod prompts;
@@ -36,7 +39,7 @@ async fn main() -> anyhow::Result<()> {
 
     if command == "doctor" {
         let mut report = serde_json::to_value(config.health())?;
-        for (name, engine) in [("filmcraft", &config.filmcraft), ("effectcraft", &config.effectcraft), ("photocraft", &config.photocraft)] {
+        for (name, engine) in [("filmcraft", &config.filmcraft), ("effectcraft", &config.effectcraft), ("photocraft", &config.photocraft), ("gimp", &config.gimp)] {
             if let Some(version) = &engine.health.version { report[format!("{name}_version")] = version.clone().into(); }
         }
         report["providers"] = serde_json::to_value(services::Services::load(&config).await?.registry().statuses())?;
@@ -114,6 +117,17 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if command == "recover-edit" {
+        let [id, rev, flag] = &args[1..] else {
+            anyhow::bail!("usage: cutbot-harness recover-edit PROJECT_ID BASE_REVISION --confirm-native-closed");
+        };
+        if flag != "--confirm-native-closed" { return Err(edits::EditError::ConfirmNativeClosed.into()); }
+        let target = ProjectTarget{project_id:uuid::Uuid::parse_str(id)?, expected_revision:rev.parse()?};
+        store::Store::new(config.data_dir.clone()).recover_edit(target).await?;
+        println!("{}", serde_json::json!({"restored_revision":target.expected_revision}));
+        return Ok(());
+    }
+
     if command == "edit-context" {
         let [project_id] = &args[1..] else { anyhow::bail!("usage: cutbot-harness edit-context PROJECT_ID"); };
         let store = store::Store::new(config.data_dir.clone());
@@ -142,7 +156,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     if command != "serve" {
-        anyhow::bail!("usage: cutbot-harness [serve [--port 8787] | mcp | demo [--preset ID] [--cutecube] | sync --project-id ID --expected-revision REV | edit-context PROJECT_ID | apply-edit-ops BATCH.json --confirm-native-closed | animations [QUERY] | providers | provider-check ID | model PROVIDER MODEL PROMPT | doctor]");
+        anyhow::bail!("usage: cutbot-harness [serve [--port 8787] | mcp | demo [--preset ID] [--cutecube] | sync --project-id ID --expected-revision REV | recover-edit PROJECT_ID BASE_REVISION --confirm-native-closed | edit-context PROJECT_ID | apply-edit-ops BATCH.json --confirm-native-closed | animations [QUERY] | providers | provider-check ID | model PROVIDER MODEL PROMPT | doctor]");
     }
     let port = args.windows(2).find(|pair| pair[0] == "--port").map(|pair| &pair[1])
         .and_then(|port| port.parse::<u16>().ok())

@@ -1,7 +1,10 @@
 //! Desktop-managed connections. The public catalog never contains credentials.
 use std::{collections::{BTreeMap, BTreeSet}, io::Write, path::PathBuf, sync::{Arc, RwLock}};
 
-use cutbot_harness::providers::{Protocol, ProviderConfig, ProviderRegistry, ProvidersFile, SecretRef};
+use cutbot_harness::providers::{
+    magpie::{self, MagpieGateway},
+    Protocol, ProviderConfig, ProviderRegistry, ProvidersFile, SecretRef,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -59,7 +62,13 @@ pub enum Change {
 pub struct Services {
     path: PathBuf,
     base: ProvidersFile,
-    current: RwLock<(Catalog, Arc<ProviderRegistry>)>,
+    current: RwLock<Current>,
+}
+
+struct Current {
+    catalog: Catalog,
+    magpie: Option<MagpieGateway>,
+    registry: Arc<ProviderRegistry>,
 }
 
 impl Saved {
@@ -110,10 +119,23 @@ fn imported_id(base: &str, model: &str) -> String {
     format!("ui-{}", &format!("{hash:x}")[..48])
 }
 
-fn build(mut file: ProvidersFile, catalog: &Catalog) -> anyhow::Result<Arc<ProviderRegistry>> {
+fn build(mut file: ProvidersFile, catalog: &Catalog, magpie: Option<&MagpieGateway>) -> anyhow::Result<Arc<ProviderRegistry>> {
     for p in &mut file.providers {
         if catalog.disabled.contains(&p.id) || (p.id == "opencode-go" && catalog.disabled.contains("opencode-go-chat")) {
             p.enabled = false;
+        }
+    }
+    if let Some(gateway) = magpie {
+        for group in gateway.groups() {
+            if catalog.disabled.contains(&group.id) {
+                continue;
+            }
+            for model in &group.models {
+                let provider = model.provider_config(gateway);
+                if !file.providers.iter().any(|existing| existing.id == provider.id) {
+                    file.providers.push(provider);
+                }
+            }
         }
     }
     for (id, models) in &catalog.imported_models {
@@ -121,7 +143,9 @@ fn build(mut file: ProvidersFile, catalog: &Catalog) -> anyhow::Result<Arc<Provi
         for m in models {
             let mut p = base.clone();
             p.id = imported_id(id, &m.name);
+            p.display_name = Some(m.name.clone());
             p.default_model = Some(m.name.clone());
+            p.image_generation_model = None;
             p.capabilities.vision = Some(m.vision);
             p.capabilities.structured_output = Some(false);
             p.capabilities.tool_calling = Some(false);
@@ -133,6 +157,7 @@ fn build(mut file: ProvidersFile, catalog: &Catalog) -> anyhow::Result<Arc<Provi
         for m in &saved.config.models {
             let mut p = ProviderConfig::new(&saved.model_id(&m.name), saved.config.protocol, &saved.config.url, "");
             p.api_key = if saved.keyed { Some(SecretRef::File(saved.credential()?)) } else { None };
+            p.display_name = Some(m.name.clone());
             p.default_model = Some(m.name.clone());
             p.capabilities.vision = Some(m.vision);
             p.capabilities.structured_output = Some(false);
@@ -148,33 +173,71 @@ impl Services {
         let base = ProviderRegistry::load(&config.root).await?.config();
         let path = config.data_dir.join("model-services.json");
         let catalog = read_json_or_default(&path).await?;
-        let registry = build(base.clone(), &catalog)?;
-        Ok(Self { base, path, current: RwLock::new((catalog, registry)) })
+        let magpie = magpie::discover().await;
+        let registry = build(base.clone(), &catalog, magpie.as_ref())?;
+        Ok(Self { base, path, current: RwLock::new(Current { catalog, magpie, registry }) })
     }
 
     pub fn registry(&self) -> Arc<ProviderRegistry> {
-        self.current.read().unwrap().1.clone()
+        self.current.read().unwrap().registry.clone()
+    }
+
+    fn magpie(&self) -> Option<MagpieGateway> {
+        self.current.read().unwrap().magpie.clone()
+    }
+
+    /// Re-read the local Magpie catalog without persisting anything. Called by
+    /// the desktop's “refresh status” action so newly signed-in providers show
+    /// up without restarting CutBot.
+    pub async fn refresh_magpie(&self) -> anyhow::Result<bool> {
+        let magpie = magpie::discover().await;
+        let available = magpie.is_some();
+        let mut current = self.current.write().unwrap();
+        let registry = build(self.base.clone(), &current.catalog, magpie.as_ref())?;
+        current.magpie = magpie;
+        current.registry = registry;
+        Ok(available)
     }
 
     pub fn view(&self, desktop: bool) -> Value {
         let guard = self.current.read().unwrap();
-        let (catalog, registry) = &*guard;
+        let Current { catalog, magpie, registry } = &*guard;
         let services: Vec<_> = catalog.connections.iter().map(|c| json!({
             "id":c.id, "config":c.config,
             "providers":c.config.models.iter().map(|m| c.model_id(&m.name)).collect::<Vec<_>>(),
         })).collect();
         let imports: BTreeMap<_,_> = catalog.imported_models.iter()
             .map(|(k, list)| (k, list.iter().map(|m| imported_id(k, &m.name)).collect::<Vec<_>>())).collect();
+        let magpie = match magpie {
+            Some(gateway) => {
+                let groups: Vec<_> = gateway.groups().into_iter().map(|group| json!({
+                    "id": group.id,
+                    "name": group.name,
+                    "providers": group.models.iter().map(|m| m.provider_id()).collect::<Vec<_>>(),
+                    "models": group.models.iter().map(|m| json!({
+                        "id": m.id, "name": m.name, "vision": m.vision, "kind": m.kind,
+                    })).collect::<Vec<_>>(),
+                })).collect();
+                json!({
+                    "available": true,
+                    "version": gateway.version,
+                    "base_url": gateway.base_url,
+                    "groups": groups,
+                })
+            }
+            None => json!({"available": false, "groups": []}),
+        };
         json!({"editable":desktop,"revision":catalog.revision,"services":services,"imports":imports,
-            "disabled":catalog.disabled, "providers":registry.statuses()})
+            "disabled":catalog.disabled, "providers":registry.statuses(), "magpie":magpie})
     }
 
     // Caller holds the store write lock. A request in flight keeps its original adapter.
     pub async fn change(&self, revision: u64, change: Change) -> anyhow::Result<()> {
         let mut catalog: Catalog = read_json_or_default(&self.path).await?;
+        let magpie = self.magpie();
         if revision != catalog.revision {
-            let registry = build(self.base.clone(), &catalog)?;
-            *self.current.write().unwrap() = (catalog, registry);
+            let registry = build(self.base.clone(), &catalog, magpie.as_ref())?;
+            *self.current.write().unwrap() = Current { catalog, magpie, registry };
             return Err(Invalid("设置已变化。请刷新后再操作。").into());
         }
         let mut added = None;
@@ -220,7 +283,9 @@ impl Services {
                 if old.keyed { removed = Some(old.credential()?); }
             }
             Change::ToggleImported { id, enabled } => {
-                if !self.base.providers.iter().any(|p| p.id == id) { return Err(Invalid("找不到服务").into()); }
+                let known = self.base.providers.iter().any(|p| p.id == id)
+                    || magpie.as_ref().is_some_and(|gateway| gateway.groups().iter().any(|group| group.id == id));
+                if !known { return Err(Invalid("找不到服务").into()); }
                 if enabled { catalog.disabled.remove(&id); } else { catalog.disabled.insert(id); }
             }
             Change::ImportedModels { id, models } => {
@@ -235,7 +300,7 @@ impl Services {
             }
         }
         catalog.revision += 1;
-        let registry = build(self.base.clone(), &catalog)?;
+        let registry = build(self.base.clone(), &catalog, magpie.as_ref())?;
         let new_path = if let Some((tmp, path)) = added {
             tmp.persist_noclobber(&path)?;
             Some(path)
@@ -244,10 +309,69 @@ impl Services {
             if let Some(path) = new_path { let _ = std::fs::remove_file(path); }
             return Err(error);
         }
-        *self.current.write().unwrap() = (catalog, registry);
+        *self.current.write().unwrap() = Current { catalog, magpie, registry };
         if let Some(path) = removed && path.exists() {
             std::fs::remove_file(path).map_err(|_| Invalid("服务已删除，本机密钥文件未能移除。请检查用户配置目录。"))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cutbot_harness::providers::magpie::{MagpieGateway, MagpieKind, MagpieModel};
+
+    fn gateway() -> MagpieGateway {
+        MagpieGateway {
+            base_url: "http://127.0.0.1:3425/v1".into(),
+            version: "test".into(),
+            models: vec![
+                MagpieModel {
+                    id: "qoder-cn/fast".into(),
+                    name: "Fast".into(),
+                    owner: "qoder-cn".into(),
+                    owner_name: "Qoder CN".into(),
+                    kind: MagpieKind::Chat,
+                    vision: true,
+                    tool_calling: true,
+                    reasoning: true,
+                    context_window: Some(1_000_000),
+                    max_output_tokens: None,
+                },
+                MagpieModel {
+                    id: "codex/gpt-image-2".into(),
+                    name: "GPT Image".into(),
+                    owner: "codex".into(),
+                    owner_name: "ChatGPT".into(),
+                    kind: MagpieKind::Image,
+                    vision: false,
+                    tool_calling: false,
+                    reasoning: false,
+                    context_window: None,
+                    max_output_tokens: None,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn magpie_groups_can_be_hidden_and_are_not_duplicated() {
+        let base = ProvidersFile { providers: vec![], routing: Default::default() };
+        let mut catalog = Catalog::default();
+        let registry = build(base.clone(), &catalog, Some(&gateway())).unwrap();
+        let statuses = registry.statuses();
+        assert_eq!(statuses.len(), 2);
+        let chat = statuses.iter().find(|status| status.default_model.as_deref() == Some("qoder-cn/fast")).unwrap();
+        assert_eq!(chat.display_name.as_deref(), Some("Fast"));
+        assert!(chat.capabilities.vision);
+        assert!(chat.capabilities.structured_output);
+        assert!(statuses.iter().any(|status| status.image_generation_model.as_deref() == Some("codex/gpt-image-2")));
+
+        catalog.disabled.insert(gateway().groups()[0].id.clone());
+        let registry = build(base, &catalog, Some(&gateway())).unwrap();
+        let statuses = registry.statuses();
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].image_generation_model.as_deref(), Some("codex/gpt-image-2"));
     }
 }

@@ -3,6 +3,7 @@ mod config;
 mod error;
 mod gemini;
 mod http;
+pub mod magpie;
 mod opencode_go;
 mod ollama;
 mod openai;
@@ -18,6 +19,7 @@ mod bedrock;
 
 pub use config::{CapabilitiesOverride, Protocol, ProviderConfig, ProvidersFile, RouteConfig};
 pub use error::ProviderError;
+pub use magpie::{MagpieGateway, MagpieGroup, MagpieKind, MagpieModel};
 pub use opencode_go::supports_decision_vision;
 pub use registry::{ProviderRegistry, ProviderRouter, ProviderSession, ProviderStatus};
 pub use secrets::SecretRef;
@@ -34,6 +36,9 @@ use async_trait::async_trait;
 pub trait ModelProvider: Send + Sync {
     fn capabilities(&self) -> ProviderCapabilities;
     async fn generate(&self, request: &ModelRequest) -> Result<ModelResponse, ProviderError>;
+    async fn generate_image(&self, _model: &str, _prompt: &str) -> Result<Vec<u8>, ProviderError> {
+        Err(ProviderError::Capability("this adapter does not support image generation".into()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]

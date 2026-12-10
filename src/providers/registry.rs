@@ -25,7 +25,11 @@ pub struct ProviderStatus {
     pub credential_present: bool,
     pub adapter_available: bool,
     pub base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub default_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_generation_model: Option<String>,
     pub capabilities: ProviderCapabilities,
     pub verification: String,
 }
@@ -127,6 +131,8 @@ impl ProviderRegistry {
                 configured, credential_present,
                 adapter_available: config.protocol != Protocol::BedrockConverse || cfg!(feature = "provider-bedrock"),
                 base_url: config.base_url.clone(), default_model: config.default_model.clone(),
+                display_name: config.display_name.clone(),
+                image_generation_model: config.image_generation_model.clone(),
                 capabilities: config.capabilities(),
                 verification: "configuration_only; no paid model request sent".into(),
             }
@@ -136,6 +142,17 @@ impl ProviderRegistry {
     pub fn session(self: &Arc<Self>, provider_id: &str, budget: RunBudget) -> Result<ProviderSession, ProviderError> {
         let tracker = BudgetTracker::new(budget)?;
         self.session_with_tracker(provider_id, tracker)
+    }
+
+    pub async fn generate_image(&self, provider_id: &str, model: &str, prompt: &str) -> Result<Vec<u8>, ProviderError> {
+        let config = self.configs.get(provider_id).filter(|config| config.enabled && !has_placeholder(config))
+            .ok_or_else(|| ProviderError::Capability("image provider is unavailable".into()))?;
+        if config.image_generation_model.as_deref() != Some(model) {
+            return Err(ProviderError::Capability("the selected image model is not declared by this provider".into()));
+        }
+        let _permit = self.concurrency[provider_id].acquire().await
+            .map_err(|_| ProviderError::Configuration("provider semaphore closed".into()))?;
+        self.adapters[provider_id].generate_image(model, prompt).await
     }
 
     fn session_with_tracker(self: &Arc<Self>, provider_id: &str, tracker: BudgetTracker) -> Result<ProviderSession, ProviderError> {

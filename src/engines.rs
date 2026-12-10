@@ -1,4 +1,4 @@
-//! Resolve installed ArtCraft programs, without installing software or launching a GUI.
+//! Resolve installed editors, without installing software or launching a GUI.
 use std::{collections::HashSet, env, ffi::OsString, path::{Path, PathBuf}, process::Stdio, time::Duration};
 
 use serde::Serialize;
@@ -12,11 +12,25 @@ pub struct Craft {
     slug: &'static str,
     cli_env: &'static str,
     desktop_env: &'static str,
+    cli_download_url: Option<&'static str>,
 }
 
-pub const FILM: Craft = Craft { name: "FilmCraft", slug: "filmcraft", cli_env: "FILMCRAFT_CLI", desktop_env: "FILMCRAFT_DESKTOP" };
-pub const EFFECT: Craft = Craft { name: "EffectCraft", slug: "effectcraft", cli_env: "EFFECTCRAFT_CLI", desktop_env: "EFFECTCRAFT_DESKTOP" };
-pub const PHOTO: Craft = Craft { name: "PhotoCraft", slug: "photocraft", cli_env: "PHOTOCRAFT_CLI", desktop_env: "PHOTOCRAFT_DESKTOP" };
+pub const FILM: Craft = Craft {
+    name: "FilmCraft", slug: "filmcraft", cli_env: "FILMCRAFT_CLI", desktop_env: "FILMCRAFT_DESKTOP",
+    cli_download_url: Some("https://www.getartcraft.com/apps/filmcraft"),
+};
+pub const EFFECT: Craft = Craft {
+    name: "EffectCraft", slug: "effectcraft", cli_env: "EFFECTCRAFT_CLI", desktop_env: "EFFECTCRAFT_DESKTOP",
+    cli_download_url: Some("https://www.getartcraft.com/apps/effectcraft"),
+};
+pub const PHOTO: Craft = Craft {
+    name: "PhotoCraft", slug: "photocraft", cli_env: "PHOTOCRAFT_CLI", desktop_env: "PHOTOCRAFT_DESKTOP",
+    cli_download_url: None,
+};
+pub const GIMP: Craft = Craft {
+    name: "GIMP 3", slug: "gimp", cli_env: "GIMP_CLI", desktop_env: "GIMP_DESKTOP",
+    cli_download_url: Some("https://www.gimp.org/downloads/"),
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +59,8 @@ pub struct CraftHealth {
     pub source: Option<Source>,
     pub version: Option<String>,
     pub desktop_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_download_url: Option<&'static str>,
     pub detail: String,
 }
 
@@ -118,6 +134,7 @@ impl Locations {
     }
 
     fn candidates(&self, root: &Path, kind: Craft, cli: bool, registered: &[PathBuf]) -> Vec<(PathBuf, Source)> {
+        if kind.slug == GIMP.slug { return self.gimp_candidates(cli, registered); }
         let name = binary_name(&if cli { format!("{}-cli", kind.slug) } else { kind.slug.into() });
         let mut found = Vec::new();
         if cfg!(target_os = "linux") && cli {
@@ -141,6 +158,27 @@ impl Locations {
         #[cfg(target_os = "macos")]
         found.extend(self.applications.iter().map(|dir| (dir.join(format!("{}.app/Contents/MacOS", kind.name)).join(&name), Source::NativeInstall)));
         found.push((root.join(".runtime").join(kind.slug).join("bin").join(&name), Source::Workspace));
+        found
+    }
+
+    fn gimp_candidates(&self, cli: bool, registered: &[PathBuf]) -> Vec<(PathBuf, Source)> {
+        let mut names = vec!["gimp", "gimp-3", "gimp-3.2", "gimp-3.0"];
+        if cli { names.extend(["gimp-console", "gimp-console-3", "gimp-console-3.2", "gimp-console-3.0"]); }
+        let mut found = Vec::new();
+        for (folders, source) in [(&self.path, Source::Path), (&self.bins, Source::NativeInstall)] {
+            for dir in folders {
+                found.extend(names.iter().map(|name| (dir.join(binary_name(name)), source_for(dir, source))));
+            }
+        }
+        for path in registered {
+            found.push((path.clone(), Source::NativeInstall));
+        }
+        #[cfg(windows)]
+        for dir in [absolute_env("LOCALAPPDATA").map(|path| path.join("Programs")), absolute_env("ProgramFiles")].into_iter().flatten() {
+            found.extend(names.iter().map(|name| (dir.join("GIMP 3/bin").join(binary_name(name)), Source::NativeInstall)));
+        }
+        #[cfg(target_os = "macos")]
+        found.extend(self.applications.iter().map(|dir| (dir.join("GIMP.app/Contents/MacOS/gimp"), Source::NativeInstall)));
         found
     }
 }
@@ -168,14 +206,23 @@ pub async fn discover(root: &Path, locations: &Locations, kind: Craft) -> Instal
         else if cli.is_some() { Status::NotRunnable }
         else if flatpak_installed(locations, kind).await { Status::FlatpakOnly }
         else { Status::Missing };
-    let detail = match status {
+    let mut detail = match status {
         Status::Ready => format!("{} CLI responded to --version; native workflows are checked separately", kind.name),
         Status::Missing => format!("{} CLI not found; install its native command-line tool and reopen CutBot ({} is an optional override)", kind.name, kind.cli_env),
         Status::NotRunnable => format!("{} CLI did not return its version; check the installation, sandbox and {}", kind.name, kind.cli_env),
         Status::FlatpakOnly => format!("Found the {} Flatpak, but no host CLI; install a native CLI or use a trusted host wrapper with explicit file access", kind.name),
     };
+    if status != Status::Ready && let Some(url) = kind.cli_download_url {
+        detail.push_str(&format!(". Official CLI downloads: {url}"));
+    }
     let (path, source) = cli.map_or((None, None), |(path, source)| (Some(path), Some(source)));
-    InstalledCraft { health: CraftHealth { available: status == Status::Ready, status, path, source, version, desktop_available: desktop.is_some(), detail }, desktop }
+    InstalledCraft {
+        health: CraftHealth {
+            available: status == Status::Ready, status, path, source, version,
+            desktop_available: desktop.is_some(), cli_download_url: kind.cli_download_url, detail,
+        },
+        desktop,
+    }
 }
 
 async fn select_cli(kind: Craft, candidates: Vec<(PathBuf, Source)>) -> (Option<(PathBuf, Source)>, Option<String>) {
@@ -196,7 +243,9 @@ async fn select_cli(kind: Craft, candidates: Vec<(PathBuf, Source)>) -> (Option<
 }
 
 async fn probe_version(path: &Path, kind: Craft) -> Option<String> {
-    let mut child = headless(path).arg("--version").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut command = headless(path);
+    if kind.slug == GIMP.slug { command.env("LC_ALL", "C"); }
+    let mut child = command.arg("--version").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut bytes = Vec::new();
     child.stdout.take()?.take(1024).read_to_end(&mut bytes).await.ok()?;
     if bytes.len() == 1024 || !child.wait().await.ok()?.success() { return None; }
@@ -204,12 +253,20 @@ async fn probe_version(path: &Path, kind: Craft) -> Option<String> {
 }
 
 fn parse_version(kind: Craft, stdout: &str) -> Option<String> {
-    let mut words = stdout.trim().lines().next()?.split_ascii_whitespace();
-    if words.next()?.strip_suffix("-cli")? != kind.slug { return None; }
+    let mut words = if kind.slug == GIMP.slug {
+        stdout.lines().map(str::trim).find_map(|line| {
+            line.strip_prefix("GNU Image Manipulation Program version ").or_else(|| line.strip_prefix("GIMP version "))
+        })?.split_ascii_whitespace()
+    } else {
+        let mut words = stdout.trim().lines().next()?.split_ascii_whitespace();
+        if words.next()?.strip_suffix("-cli")? != kind.slug { return None; }
+        words
+    };
     // Do not return upstream stdout/stderr as diagnostics. Only release-version text
     // makes it into health reports. Trailing build metadata is not required.
     let value = words.next()?;
     let numbers = value.split(['-', '+']).next()?;
+    if kind.slug == GIMP.slug && !numbers.starts_with("3.") { return None; }
     if numbers.split('.').count() != 3 || !numbers.split('.').all(|part| !part.is_empty() && part.len() <= 8 && part.bytes().all(|byte| byte.is_ascii_digit())) {
         return None;
     }
@@ -220,7 +277,8 @@ async fn flatpak_installed(locations: &Locations, kind: Craft) -> bool {
     if !cfg!(target_os = "linux") { return false; }
     let Some(program) = locations.path.iter().chain(&locations.bins).map(|dir| dir.join("flatpak")).find(|path| is_executable(path)) else { return false; };
     // This reads the local package inventory only. It grants no sandbox permissions.
-    let status = headless(&program).args(["info", &format!("ai.storyteller.{}", kind.slug)])
+    let app_id = if kind.slug == GIMP.slug { "org.gimp.GIMP".into() } else { format!("ai.storyteller.{}", kind.slug) };
+    let status = headless(&program).args(["info", &app_id])
         .stdout(Stdio::null()).stderr(Stdio::null()).status();
     matches!(timeout(Duration::from_secs(1), status).await, Ok(Ok(status)) if status.success())
 }
@@ -286,6 +344,8 @@ mod tests {
         assert_eq!(parse_version(PHOTO, "photocraft-cli 0.23.1 (45066c482, 2026-11-12)\n"), Some("0.23.1".into()));
         assert!(parse_version(PHOTO, "effectcraft-cli 0.25.1").is_none());
         assert!(parse_version(FILM, "filmcraft-cli unexpected output").is_none());
+        assert_eq!(parse_version(GIMP, "AppImage launcher\nGNU Image Manipulation Program version 3.2.8\n"), Some("3.2.8".into()));
+        assert!(parse_version(GIMP, "GNU Image Manipulation Program version 2.10.38").is_none());
     }
 
     #[test]

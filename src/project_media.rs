@@ -1,5 +1,5 @@
 //! Project-local media. Originals and thumbnails are staged before publishing the manifest.
-use std::{collections::BTreeMap, path::{Path, PathBuf}, time::Duration};
+use std::{collections::BTreeMap, path::{Path, PathBuf}, process::Stdio, time::Duration};
 
 use axum::extract::Multipart;
 use serde_json::json;
@@ -14,7 +14,7 @@ use crate::{
     store::atomic_write,
 };
 
-pub const MAX_FILE: usize = 2 * 1024 * 1024 * 1024;
+pub const MAX_FILE: usize = 16 * 1024 * 1024 * 1024;
 static DECODERS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Debug, thiserror::Error)]
@@ -52,7 +52,7 @@ fn format(ext: &str) -> Result<(&'static str, &'static str), Invalid> {
 }
 
 pub fn is_source(role: &str) -> bool {
-    role.starts_with("asset_") || role.starts_with("source_video")
+    role.starts_with("asset_") || role.starts_with("source_video") || role.starts_with("source_audio")
         || matches!(role, "music" | "sfx" | "title_alpha" | "effectcraft_highlight" | "cutecube_animation")
 }
 
@@ -118,9 +118,9 @@ pub async fn import(state: &AppState, id: Uuid, mut form: Multipart) -> anyhow::
     let mut file = fs::File::create(&original).await?;
     let mut hash = Sha256::new();
     let mut size = 0;
-    while let Some(chunk) = field.chunk().await.map_err(|_| Invalid("导入中断或文件超过 2 GiB"))? {
+    while let Some(chunk) = field.chunk().await.map_err(|_| Invalid("导入中断或文件超过 16 GiB"))? {
         size += chunk.len();
-        if size > MAX_FILE { return Err(Invalid("单个素材上限为 2 GiB").into()); }
+        if size > MAX_FILE { return Err(Invalid("单个素材上限为 16 GiB").into()); }
         hash.update(&chunk);
         file.write_all(&chunk).await?;
     }
@@ -201,9 +201,15 @@ pub async fn proxy(state: &AppState, id: Uuid, role: &str) -> anyhow::Result<Pat
             "-vf", "scale=960:960:force_original_aspect_ratio=decrease:force_divisible_by=2",
             "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2",
             "-c:a", "aac", "-movflags", "+faststart"])
-        .arg(&video).output();
-    if !timeout(Duration::from_secs(300), encode).await??.status.success() {
-        return Err(Invalid("生成播放副本失败").into());
+        .arg(&video)
+        // The result is the MP4 file, not stdout. A long or damaged recording can
+        // produce gigabytes of diagnostics; output() would retain all of them in
+        // the core process and can get the whole desktop session OOM-killed.
+        .stdout(Stdio::null()).stderr(Stdio::null()).status();
+    match timeout(Duration::from_secs(300), encode).await {
+        Ok(Ok(status)) if status.success() => {}
+        Ok(_) => return Err(Invalid("生成播放副本失败").into()),
+        Err(_) => return Err(Invalid("生成播放副本超时，请尝试较短的素材").into()),
     }
     fs::rename(video, &target).await?;
     Ok(target)

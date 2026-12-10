@@ -8,8 +8,9 @@ const { engineDownloadHandler } = require('../engine-downloads.cjs');
 const repo = path.resolve(__dirname, '..', '..');
 const binary = path.join(repo, 'target', 'debug', process.platform === 'win32' ? 'cutbot-harness.exe' : 'cutbot-harness');
 const enginePages = [
-  ['Premiere Pro（PR）', 'https://www.getartcraft.com/apps/filmcraft'],
-  ['After Effects（AE）', 'https://www.getartcraft.com/apps/effectcraft'],
+  ['filmcraft', 'https://www.getartcraft.com/apps/filmcraft'],
+  ['effectcraft', 'https://www.getartcraft.com/apps/effectcraft'],
+  ['gimp', 'https://www.gimp.org/downloads/'],
 ];
 
 test('desktop model settings survive restart without storing keys in the workspace', async () => {
@@ -65,7 +66,7 @@ test('desktop starts a private local core and shuts it down on pipe EOF', { time
   try {
     core = await startCore({ binary, workspace, dataDir: path.join(workspace, 'data') });
     assert.match(core.origin, /^http:\/\/127\.0\.0\.1:[0-9]+$/);
-    for (const route of ['/', '/api/bootstrap', '/api/projects/00000000-0000-0000-0000-000000000001/covers']) {
+    for (const route of ['/', '/cutbot.png', '/cutbot.svg', '/api/bootstrap', '/api/projects/00000000-0000-0000-0000-000000000001/covers']) {
       const denied = await fetch(core.origin + route);
       assert.equal(denied.status, 401);
       await denied.text();
@@ -77,6 +78,12 @@ test('desktop starts a private local core and shuts it down on pipe EOF', { time
     assert.equal(result.presets.length, 3);
     assert.equal(result.library.length, 0, 'a fresh core does not generate demo media');
     assert.equal(JSON.stringify(result).includes(core.key), false);
+    for (const [name, mime] of [['cutbot.png', 'image/png'], ['cutbot.svg', 'image/svg+xml']]) {
+      const icon = await fetch(core.origin + '/' + name, { headers: { [SESSION_HEADER]: core.key } });
+      assert.equal(icon.status, 200);
+      assert.equal(icon.headers.get('content-type'), mime);
+      assert.deepEqual(Buffer.from(await icon.arrayBuffer()), await fs.readFile(path.join(repo, 'desktop', 'icons', name)));
+    }
     assert.deepEqual(await core.stop(), { code: 0, signal: null });
     await assert.rejects(fetch(core.origin + '/api/health', { signal: AbortSignal.timeout(1500) }));
   } finally {
@@ -85,29 +92,28 @@ test('desktop starts a private local core and shuts it down on pipe EOF', { time
   }
 });
 
-test('first start reaches settings with missing media tools and invalid manual CLI', { timeout: 55000 }, async () => {
+test('first start gives official downloads for unavailable CLIs', { timeout: 55000 }, async () => {
   const cache = path.join(repo, '.cache');
   await fs.mkdir(cache, { recursive: true });
   const workspace = await fs.mkdtemp(path.join(cache, 'no-engine-test-'));
-  const saved = { FFMPEG: process.env.FFMPEG, FILMCRAFT_CLI: process.env.FILMCRAFT_CLI };
+  const saved = { FFMPEG: process.env.FFMPEG, FILMCRAFT_CLI: process.env.FILMCRAFT_CLI, EFFECTCRAFT_CLI: process.env.EFFECTCRAFT_CLI, GIMP_CLI: process.env.GIMP_CLI };
   let core;
   try {
     process.env.FFMPEG = path.join(workspace, 'missing-ffmpeg');
     process.env.FILMCRAFT_CLI = path.join(workspace, 'missing-filmcraft-cli');
+    process.env.EFFECTCRAFT_CLI = path.join(workspace, 'missing-effectcraft-cli');
+    process.env.GIMP_CLI = path.join(workspace, 'missing-gimp-cli');
     core = await startCore({ binary, workspace, dataDir: path.join(workspace, 'data') });
     const response = await fetch(core.origin + '/api/health', { headers: { [SESSION_HEADER]: core.key } });
     assert.equal(response.status, 200);
     const health = await response.json();
     assert.equal(health.ffmpeg.available, false);
-    assert.equal(health.filmcraft.available, false);
-    assert.equal(health.filmcraft.status, 'not_runnable');
-    assert.equal(health.filmcraft.source, 'override');
-    const settings = await fetch(core.origin + '/', { headers: { [SESSION_HEADER]: core.key } });
-    assert.equal(settings.status, 200);
-    const page = await settings.text();
-    for (const [adobeProduct, url] of enginePages) {
-      assert.ok(page.includes(`${adobeProduct}的开源替代工具`));
-      assert.ok(page.includes(`href="${url}" target="_blank" rel="noopener noreferrer"`));
+    for (const [engine, url] of enginePages) {
+      assert.equal(health[engine].available, false);
+      assert.equal(health[engine].status, 'not_runnable');
+      assert.equal(health[engine].source, 'override');
+      assert.equal(health[engine].cli_download_url, url);
+      assert.ok(health[engine].detail.includes(url));
     }
   } finally {
     for (const [key, value] of Object.entries(saved)) {
@@ -119,8 +125,14 @@ test('first start reaches settings with missing media tools and invalid manual C
   }
 });
 
-test('only the two official engine pages open externally, and all renderer popups are denied', () => {
-  const allowed = enginePages.map(([, url]) => url);
+test('only the official engine pages open externally, and all renderer popups are denied', () => {
+  const allowed = [
+    ...enginePages.map(([, url]) => url),
+    'https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.12.39',
+    'https://huggingface.co/csukuangfj/vits-melo-tts-zh_en/tree/a0d5c6a264c0ef92d70d8661d8cc502d79627cd6',
+    'https://k2-fsa.github.io/sherpa/onnx/tts/all/Chinese-English/kokoro-multi-lang-v1_1.html',
+    'https://k2-fsa.github.io/sherpa/onnx/tts/all/English/kitten-nano-en-v0_2.html',
+  ];
   const opened = [];
   const handle = engineDownloadHandler(url => opened.push(url));
   for (const url of [...allowed,
@@ -128,6 +140,7 @@ test('only the two official engine pages open externally, and all renderer popup
     'https://www.getartcraft.com/apps/filmcraft?next=https://example.invalid',
     'http://www.getartcraft.com/apps/filmcraft',
     'https://www.getartcraft.com.example.invalid/apps/filmcraft',
+    'https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.12.39?next=https://example.invalid',
     'file:///tmp/sample',
     'http://127.0.0.1:8787/',
   ]) {

@@ -10,11 +10,23 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      # Unit tests never need a host Magpie gateway.
+      CUTBOT_MAGPIE_DISABLE: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build console bundle
+        run: npm --prefix web ci && npm --prefix web run build
       - name: Test default build
         run: cargo test --locked
       - name: Test optional Bedrock adapter
         run: cargo test --locked --features provider-bedrock
+      - name: Check optional Magpie discovery
+        run: python3 scripts/verify-magpie.py

@@ -20,7 +20,7 @@
 - `project.json + operations.jsonl` 项目清单与 revision 操作日志；标记、渲染和回同步绑定工程 ID 与预期 revision；
 - EffectCraft 人工修改后的重渲回同步，旧媒体进入 `history/revision-*`；
 - FilmCraft 审阅标记写入；[EditOp v1](docs/EDIT_OPS.md) 支持成批加标记、裁短片段头尾和按帧切开，读回验收后提交；
-- Electron 桌面端与浏览器共用无框架工作台，监视器、时间线和协作记录同屏；桌面端可镜像 FilmCraft 活动会话的原生 Program 面板；
+- Electron 桌面端与浏览器共用同一套 React 工作台，监视器、时间线和协作记录同屏；桌面端可镜像 FilmCraft 活动会话的原生 Program 面板；
 - 本机字幕审阅：本地 Whisper 转写、点听并修正文稿和时间、保留原始听写、导出 SRT；不写剪辑工程；
 - 已登记工程可从导出 MP4 取帧，在 PhotoCraft 修改独立图层，再回 CutBot 导出并检查 PNG；
 - 本机提示词库支持分类、搜索、保存、修改、删除和填入模型测试表单；操作本身不调用模型；
@@ -58,13 +58,14 @@ cd /path/to/CutBot
 需要 Node.js 22.12+（当前验证平台为 Linux x64）：
 
 ```bash
+npm --prefix web ci && npm --prefix web run build
 npm --prefix desktop ci
 npm --prefix desktop start
 ```
 
 Electron 打开独立窗口，自动启动 Rust 核心；不用另开浏览器或运行 `serve`。开发版沿用仓库的 `data/` 和引擎配置。关窗后停止本地服务，已经接受的原生写入会先完成。
 
-桌面和浏览器共用无框架的 HTML/CSS/JS。标题栏和偏好设置参考 Adwaita 的布局，不依赖 GTK。Linux 将原生窗口按钮放进同一标题行，macOS 和 Windows 保留平台原生窗口框。Windows x64 已验收解包版和原生样片出片，官方 MSI 安装流程及 macOS 打包仍待验证。
+桌面和浏览器共用 `web/` 构建出的同一份 React + TypeScript 界面（`npm --prefix web run build`）。标题栏和偏好设置参考 Adwaita 的布局，不依赖 GTK。Linux 将原生窗口按钮放进同一标题行，macOS 和 Windows 保留平台原生窗口框。Windows x64 已验收解包版和原生样片出片，官方 MSI 安装流程及 macOS 打包仍待验证。
 
 ```bash
 npm --prefix desktop run pack
@@ -74,7 +75,10 @@ npm --prefix desktop run pack
 
 ### 启动浏览器版（可选）
 
+Rust 会嵌入 [React 工作台](docs/FRONTEND.md) 的构建结果。首次启动、更新前端或单独执行 Rust 测试前，先在仓库根目录构建控制台。
+
 ```bash
+npm --prefix web ci && npm --prefix web run build
 cargo run -- doctor
 cargo run -- serve --port 8787
 ```
@@ -213,6 +217,7 @@ covers/<id>/                 可选 .pcraft、取帧记录及各版 PNG
 ## 验证
 
 ```bash
+npm --prefix web ci && npm --prefix web run build
 cargo test
 cargo test --features provider-bedrock
 npm --prefix desktop test

@@ -1,5 +1,6 @@
 # Copy to providers.toml and edit. When providers.toml exists it replaces the
 # built-in catalog, so keep only the providers and routes you actually use.
+# A local Magpie gateway is discovered separately and still appears.
 # Secrets are references, never literal credentials in this file.
 
 [[providers]]
@@ -7,8 +8,12 @@ id = "openai"
 protocol = "openai-responses"
 enabled = true
 base_url = "https://api.openai.com/v1"
+# Optional label shown in the desktop settings. Provider ids stay the key.
+display_name = "OpenAI"
 api_key = { env = "OPENAI_API_KEY" }
 # default_model = "your-planner-model"
+# Opt in to cover backgrounds with a model that supports the Images API.
+# image_generation_model = "gpt-image-1-mini"
 max_concurrency = 2
 timeout_seconds = 120
 
@@ -96,6 +101,17 @@ structured_output = true
 tool_calling = true
 vision = true
 native_streaming = false
+
+# The desktop discovers the local Magpie gateway automatically. This manual
+# entry is only for a headless setup or a gateway Magpie does not advertise.
+# It needs no key on this machine; CutBot identifies itself as magpie-cutbot.
+# [[providers]]
+# id = "magpie-qoder-cn"
+# protocol = "openai-compatible"
+# display_name = "Qoder CN"
+# base_url = "http://127.0.0.1:3425/v1"
+# default_model = "qoder-cn/fast"
+# capabilities = { vision = true, tool_calling = true, structured_output = true, reasoning = true }
 
 [routing.planner]
 providers = ["openai", "anthropic"]

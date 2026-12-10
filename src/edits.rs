@@ -79,6 +79,8 @@ pub struct Receipt {
     actor: Actor,
     duration_ticks: i64,
     media_refreshed: bool,
+    #[serde(default)]
+    warnings: Vec<String>,
     results: Vec<VerifiedOp>,
     replayed: bool,
 }
@@ -96,6 +98,7 @@ pub struct StagedEdit {
     pub media: Option<[PathBuf; 2]>, // preview PNG and final MP4, both already checked
     pub duration_ticks: i64,
     pub results: Vec<VerifiedOp>,
+    pub warnings: Vec<String>,
 }
 
 #[async_trait]
@@ -176,7 +179,7 @@ pub async fn apply(
     let receipt = Receipt {
         schema_version: SCHEMA_VERSION, project_id: project.id, previous_revision: project.revision, revision,
         adapter: adapter.id().into(), sequence_id: batch.sequence_id, idempotency_key: batch.idempotency_key,
-        actor, duration_ticks: staged.duration_ticks, media_refreshed, results: staged.results, replayed: false,
+        actor, duration_ticks: staged.duration_ticks, media_refreshed, results: staged.results, warnings: staged.warnings, replayed: false,
     };
     store.record_with_replacements(project, actor, BATCH_KIND,
         format!("已执行并读回验收 {} 条剪辑操作", receipt.results.len()),
@@ -184,7 +187,7 @@ pub async fn apply(
     Ok(receipt)
 }
 
-async fn managed_file(directory: &Path, path: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) async fn managed_file(directory: &Path, path: &Path) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(fs::symlink_metadata(path).await?.is_file(), "EditOps require a regular managed project file");
     let path = fs::canonicalize(path).await?;
     anyhow::ensure!(path.parent() == Some(directory), "EditOps only replace files in the CutBot project directory");

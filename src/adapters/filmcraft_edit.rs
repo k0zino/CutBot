@@ -88,8 +88,40 @@ impl Adapter for FilmCraft {
             anyhow::ensure!(rendered_ticks == duration_ticks, "FilmCraft sequence changed during rendering");
             Some([preview, export])
         } else { None };
-        Ok(StagedEdit { native, media, duration_ticks, results })
+        let warnings = if media.is_some() { coverage_warnings(&after)? } else { Vec::new() };
+        Ok(StagedEdit { native, media, duration_ticks, results, warnings })
     }
+}
+
+// Structural warnings only. Empty timeline intervals may be intentional.
+fn coverage_warnings(sequence: &Value) -> anyhow::Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    let mut ranges = Vec::new();
+    let mut links = BTreeMap::new();
+    for kind in TRACK_KINDS {
+        for track in tracks(sequence, kind)? {
+            for clip in items(track)? {
+                let span = (tick(clip,"start")?, tick(clip,"end")?);
+                if kind == "video" && track["enabled"] == true && clip["enabled"] == true {
+                    ranges.push(span);
+                }
+                if let Some(link) = clip["link"].as_u64() {
+                    if links.insert(link, span).is_some_and(|previous| previous != span) {
+                        warnings.push(format!("关联组 #{link} 的片段边界不一致，请检查原声是否需要一起裁剪"));
+                    }
+                }
+            }
+        }
+    }
+    let end = duration(sequence)?;
+    ranges.push((end,end));
+    ranges.sort_unstable();
+    let mut cursor = 0;
+    for (start,end) in ranges {
+        if start > cursor { warnings.push(format!("时间线 [{cursor}, {start}) ticks 没有启用的视频片段，请检查黑屏")); }
+        cursor = cursor.max(end);
+    }
+    Ok(warnings)
 }
 
 fn arg(path: &Path) -> anyhow::Result<String> {

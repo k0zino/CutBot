@@ -1,12 +1,15 @@
-const { app, BrowserWindow, dialog, Menu, nativeTheme, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell } = require('electron');
+const { overlay, viewPreferences } = require('./ui-preferences.cjs');
 const { randomUUID } = require('node:crypto');
 const { existsSync, mkdirSync } = require('node:fs');
 const path = require('node:path');
 const { SESSION_HEADER, startCore } = require('./core.cjs');
 const { engineDownloadHandler } = require('./engine-downloads.cjs');
+const { MagpieSidecar } = require('./magpie.cjs');
 
 let window;
 let core;
+let magpie;
 let stopping = false;
 
 app.setName('CutBot');
@@ -56,7 +59,9 @@ async function createWindow({ origin, key }) {
   // On the tested Linux desktop, keep Electron's window buttons in the same row
   // as the view switcher. The renderer reserves their area via the overlay CSS env vars.
   const useHeaderbar = process.platform === 'linux';
-  // Keep in sync with --header-height and --chrome in web/styles.css.
+  // Keep native window controls continuous with the renderer title bar.
+  const preferences = viewPreferences(app.getPath('userData'));
+  const theme = preferences.values['cutbot.theme'];
   const contents = new BrowserWindow({
     title: 'CutBot',
     width: 1440,
@@ -64,18 +69,27 @@ async function createWindow({ origin, key }) {
     minWidth: 780,
     minHeight: 610,
     show: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#15171c' : '#f6f7fa',
-    ...(useHeaderbar ? { titleBarStyle: 'hidden', titleBarOverlay: { height: 50, color: '#202329', symbolColor: '#f4f4f4' } } : {}),
-    icon: path.join(__dirname, 'app-icon.png'),
+    backgroundColor: theme === 'light' ? '#fcfbf8' : '#191a19',
+    ...(useHeaderbar ? { titleBarStyle: 'hidden', titleBarOverlay: overlay(theme) } : {}),
+    icon: path.join(__dirname, 'icons', 'cutbot.png'),
     webPreferences: {
       session: renderer,
+      additionalArguments: [`--cutbot-appearance=${JSON.stringify(preferences.values)}`],
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: false,
+      preload: path.join(__dirname, 'preload.cjs'),
       devTools: !app.isPackaged,
     },
   });
+  const saveAppearance = (event, name, value) => {
+    if (event.sender !== contents.webContents || event.senderFrame !== contents.webContents.mainFrame ||
+        !allowed(event.senderFrame.url) || !preferences.save(name, value)) return;
+    if (useHeaderbar && name === 'cutbot.theme') contents.setTitleBarOverlay(overlay(value));
+  };
+  ipcMain.on('cutbot:appearance', saveAppearance);
+  contents.once('closed', () => ipcMain.removeListener('cutbot:appearance', saveAppearance));
   contents.webContents.setWindowOpenHandler(engineDownloadHandler(url => {
     if (!allowed(contents.webContents.getURL())) return;
     void shell.openExternal(url).catch(() => {
@@ -92,6 +106,45 @@ async function createWindow({ origin, key }) {
   return contents;
 }
 
+async function refreshCoreProviders() {
+  if (!core) return;
+  try {
+    await fetch(`${core.origin}/api/services/refresh`, {
+      method: 'POST',
+      headers: { [SESSION_HEADER]: core.key },
+    });
+  } catch {
+    // The core may be shutting down; the next start discovers Magpie again.
+  }
+}
+
+function sendMagpie(channel, payload) {
+  if (window && !window.isDestroyed()) window.webContents.send(channel, payload);
+}
+
+function registerMagpieIpc() {
+  const guard = event => {
+    if (!core || !event.senderFrame?.url?.startsWith(`${core.origin}/`)) {
+      throw new Error('unauthorized');
+    }
+    if (!magpie) throw new Error('Magpie sidecar is not ready');
+  };
+  const handle = (channel, action) => ipcMain.handle(channel, async event => {
+    guard(event);
+    return action();
+  });
+  handle('cutbot:magpie:status', () => magpie.status());
+  handle('cutbot:magpie:install', () => magpie.install());
+  handle('cutbot:magpie:start', () => magpie.start());
+  handle('cutbot:magpie:stop', () => magpie.stop());
+  handle('cutbot:magpie:upgrade', () => magpie.upgrade());
+  handle('cutbot:magpie:login', provider => magpie.login(provider));
+  handle('cutbot:magpie:open', () => magpie.openWeb());
+  handle('cutbot:magpie:refresh', () => magpie.refresh());
+}
+
+registerMagpieIpc();
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -103,26 +156,57 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('window-all-closed', () => app.quit());
   app.on('before-quit', event => {
-    if (!core) return;
+    if (!core && !magpie) return;
     event.preventDefault();
     if (stopping) return;
     stopping = true;
     // Drop renderer connections, then let any accepted native write finish.
     window?.destroy();
-    core.stop().then(() => { core = undefined; app.quit(); });
+    Promise.resolve(magpie?.dispose())
+      .catch(() => {})
+      .then(() => core?.stop())
+      .catch(() => {})
+      .then(() => {
+        core = undefined;
+        magpie = undefined;
+        app.quit();
+      });
   });
   app.whenReady().then(async () => {
     if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
     try {
-      core = await startCore(workspacePaths());
-      core.exited.then(() => {
+      magpie = new MagpieSidecar({
+        root: path.join(app.getPath('userData'), 'magpie'),
+        appVersion: app.getVersion(),
+        fetchImpl: (url, options) => net.fetch(url, options),
+        openExternal: url => shell.openExternal(url),
+        onStatus: status => sendMagpie('cutbot:magpie:status', status),
+        onChanged: async () => {
+          await refreshCoreProviders();
+          sendMagpie('cutbot:magpie:changed', true);
+        },
+      });
+      let magpieUrl = null;
+      try {
+        magpieUrl = await magpie.prepare();
+      } catch {
+        // A corrupt sidecar state must not keep CutBot from starting.
+      }
+      core = await startCore({
+        ...workspacePaths(),
+        ...(magpieUrl ? { extraEnv: { CUTBOT_MAGPIE_URL: magpieUrl } } : {}),
+      });
+      core.exited.then(({ code, signal }) => {
         if (stopping) return;
         core = undefined;
-        dialog.showErrorBox('CutBot 核心已退出', '请重新打开 CutBot。若反复退出，请检查 FFmpeg 和引擎配置。');
+        const reason = signal ? `信号 ${signal}` : `退出码 ${code ?? '未知'}`;
+        dialog.showErrorBox('CutBot 核心已退出', `核心异常退出（${reason}）。请重新打开 CutBot；已保存的工程不会受影响。`);
         app.quit();
       });
       window = await createWindow(core);
       await window.loadURL(`${core.origin}/`);
+      magpie.emit();
+      void magpie.startIfEnabled();
     } catch (error) {
       dialog.showErrorBox('CutBot 无法启动', error.message);
       app.quit();

@@ -260,6 +260,9 @@ pub struct Bootstrap {
     pub projects: Vec<ProjectSummary>,
     pub operations: Vec<Operation>,
     pub health: crate::config::Health,
+    /// Unreadable projects and log lines. One damaged directory must not hide the rest.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[cfg(test)]

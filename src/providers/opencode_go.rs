@@ -19,6 +19,7 @@ pub fn supports_decision_vision(model: &str) -> bool {
 struct Choice {
     instructions: String,
     criteria: BTreeMap<String, String>,
+    output: BTreeMap<String, String>,
 }
 
 pub fn build(config: &ProviderConfig, request: &ModelRequest, model: &str, auth: &ResolvedAuth) -> Result<HttpSpec, ProviderError> {
@@ -32,7 +33,7 @@ pub fn build(config: &ProviderConfig, request: &ModelRequest, model: &str, auth:
         .ok_or_else(|| ProviderError::Capability("OpenCode Go Decision requires a typed choice request".into()))?;
     let choice: Choice = serde_json::from_value(choice.clone())
         .map_err(|_| ProviderError::InvalidRequest("invalid decision choice".into()))?;
-    if !(2..=20).contains(&choice.criteria.len()) || choice.instructions.trim().is_empty() {
+    if !(2..=20).contains(&choice.output.len()) || !(2..=20).contains(&choice.criteria.len()) || choice.instructions.trim().is_empty() {
         return Err(ProviderError::InvalidRequest("a decision needs 2–20 choices and instructions".into()));
     }
     let mut state = Vec::new();
@@ -51,7 +52,8 @@ pub fn build(config: &ProviderConfig, request: &ModelRequest, model: &str, auth:
                       ("user-agent".into(), format!("CutBot/{}", env!("CARGO_PKG_VERSION")))],
         body: json!({
             "model":model, "state":state,
-            "questions":{"edit":{"type":"choice","instructions":choice.instructions,"criteria":choice.criteria}}
+            "questions":{"edit":{"type":"choice","instructions":choice.instructions,"criteria":choice.criteria},
+                "output":{"type":"choice","instructions":"根据用户的用途、样帧主体位置和素材尺寸选择成片分辨率与构图，避免不必要的裁切、留黑和放大。","criteria":choice.output}}
         }),
         parser: ResponseParser::OpenCodeGoDecision,
     })
@@ -62,8 +64,12 @@ pub fn parse(value: &Value) -> Result<(String, Vec<ToolCall>, GenerationUsage, O
     let choice = answer["choice"].as_str().filter(|choice| answer["type"] == "choice"
         && !choice.is_empty() && choice.len() <= 64 && choice.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
         .ok_or_else(|| ProviderError::Decode("OpenCode Go returned no valid choice".into()))?;
+    let output = &value["answers"]["output"];
+    let size = output["choice"].as_str().filter(|s|output["type"]=="choice"
+        && s.strip_prefix("size_").is_some_and(|n|n.parse::<usize>().is_ok()))
+        .ok_or_else(|| ProviderError::Decode("OpenCode Go returned no output choice".into()))?;
     let usage = &value["usage"];
-    Ok((json!({"choice":choice}).to_string(), vec![], GenerationUsage {
+    Ok((json!({"choice":choice,"output":size}).to_string(), vec![], GenerationUsage {
         input_tokens: usage["input_tokens"].as_u64(),
         output_tokens: usage["output_tokens"].as_u64(),
         ..Default::default()

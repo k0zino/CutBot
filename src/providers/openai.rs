@@ -26,6 +26,18 @@ pub fn build(
         (false, None) => vec![],
         (true, None) => return Err(ProviderError::Authentication("Azure API key is not configured".into())),
     };
+    if config.id.starts_with("magpie-") {
+        // The local Magpie gateway takes any caller key; the name is how its
+        // Usage page attributes CutBot's calls. It is not a credential.
+        if key.is_none() {
+            headers.push(("authorization".into(), format!("Bearer {}", super::magpie::CLIENT_NAME)));
+        }
+        if let Some(session) = request.cache_key.as_deref()
+            .filter(|session| !session.is_empty() && session.len() <= 128 && !session.chars().any(char::is_control))
+        {
+            headers.push(("x-magpie-session".into(), session.into()));
+        }
+    }
     if config.base_url() == "https://opencode.ai/inference/go/openai/v1" {
         if config.id == "opencode-go-chat" && Some(model) != config.default_model.as_deref() {
             return Err(ProviderError::Capability("请为其他模型单独配置其支持的能力".into()));

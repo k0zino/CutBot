@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="#fff6e6">
+  <rect x="4" y="4" width="120" height="120" rx="27" fill="#20211f"/>
+  <!-- The title bar reuses just the two pieces, inheriting the foreground of its theme. -->
+  <g id="mark">
+    <path d="M78 25H60a39 39 0 0 0 0 78h34l13-23H60a16 16 0 0 1 0-32h5Z"/>
+    <path fill="#ff7341" d="M87 25h23L97 48H74Z"/>
+  </g>
+</svg>

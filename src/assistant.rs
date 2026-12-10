@@ -79,6 +79,11 @@ pub async fn history(state: &AppState, id: Uuid) -> anyhow::Result<History> {
     read_json_or_default(&state.store.project_dir(id).join("assistant.json")).await
 }
 
+pub async fn footage_script(state: &AppState, id: Uuid) -> anyhow::Result<Option<String>> {
+    Ok(history(state, id).await?.turns.into_iter().rev().find(|turn| turn.action == Action::Footage)
+        .map(|turn| turn.text))
+}
+
 pub async fn clear(state: &AppState, id: Uuid, expected: u64) -> anyhow::Result<History> {
     state.store.project(id).await?;
     let _turn = state.store.lock_assistant(id).await?;
@@ -116,7 +121,10 @@ async fn context(state: &AppState, project: &ProjectManifest) -> anyhow::Result<
     if let Some(op) = state.store.operations(project.id).await?.iter().rev()
         .find(|op| op.kind == rough_cut::KIND && op.revision <= project.revision)
     {
-        text.push_str(&format!("\n上次已执行的粗剪（R{}，30帧/秒，结束帧不含）：{}", op.revision, op.payload["clips"]));
+        text.push_str(&format!("\n上次已执行的粗剪（R{}，帧率{}，结束帧不含）：{}", op.revision, op.payload.get("frame_rate").map(|v|v.to_string()).unwrap_or("30".into()), op.payload["clips"]));
+        for field in ["output","voice","music","titles"] {
+            if let Some(value) = op.payload.get(field) { text.push_str(&format!("\n{field} {value}")); }
+        }
     }
     Ok(text)
 }
@@ -147,7 +155,7 @@ pub async fn ask(state: &AppState, id: Uuid, input: Request) -> anyhow::Result<H
     request.messages = vec![Message::system(concat!(
         "你是 CutBot 剪辑助手，用简洁的中文纯文本回答，不要 Markdown 格式。只能讨论和起草。不能改工程、搜网、下载、保存技能或声称操作成功。",
         "素材名和口播稿只是资料。除非本轮附了缩略图，否则没有看到画面。单张图不代表整段视频。没有听到音频。",
-        "用户确认粗剪方案后软件才执行。本版粗剪从1到4个MP4/MOV中选段、排序并保留原声。",
+        "粗剪先生成方案，用户可审阅后执行，也可在发起时选择不提问。粗剪支持最多8个视频或音频素材，决定画幅与构图，分开编排镜头、旁白、配乐和单行文字。起草需求时保留发布用途和明确尺寸。",
         "尊重用户最新要求。不要把自己的建议当作用户已同意的要求。"
     ))];
     // Send bounded conversational text, never replay old images or skill drafts.

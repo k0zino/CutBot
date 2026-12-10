@@ -68,14 +68,15 @@ def main():
             listing = mcp.send('tools/list')
             tools = listing['result']['tools']
             names = {tool['name'] for tool in tools}
-            assert len(names) == len(tools) and len(tools) == 14, names
-            assert {'get_rough_cut', 'rough_cut_frame', 'propose_rough_cut'} <= names
+            assert len(names) == len(tools) and len(tools) == 17, names
+            assert {'get_rough_cut', 'rough_cut_frame', 'propose_rough_cut', 'submit_cut_review'} <= names
+            assert {"get_dialogue_task", "propose_dialogue_cut"} <= names
             assert {'get_project_context', 'inspect_filmcraft_timeline', 'inspect_effectcraft_project', 'add_timeline_marker', 'sync_effectcraft', 'set_effectcraft_title'} <= names
             assert all(tool['inputSchema']['additionalProperties'] is False for tool in tools)
             assert all('readOnlyHint' in tool['annotations'] for tool in tools)
             for tool in tools:
                 if not tool['annotations']['readOnlyHint']:
-                    target = 'run_id' if tool['name'] == 'propose_rough_cut' else 'project_id'
+                    target = 'run_id' if tool['name'] in ('propose_rough_cut','submit_cut_review') else 'project_id'
                     assert {target, 'expected_revision'} <= set(tool['inputSchema']['required'])
 
             context = mcp.call('get_project_context')
@@ -145,7 +146,7 @@ def main():
     print(json.dumps({
         'pass': True,
         'protocol_version': '2025-06-18 / 2025-11-25',
-        'tools': 14,
+        'tools': len(names),
         'isolated_context': True,
         'real_native_inspection': (data / 'current-project').is_file(),
         'write_tools_require_target_and_revision': True,

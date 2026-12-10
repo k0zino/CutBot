@@ -185,7 +185,23 @@ pub async fn refresh_outputs(config: &Config, project: &Path, preview: &Path, ex
     Ok(duration)
 }
 
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum Encoding {
+    #[default]
+    Legacy,
+    Publish,
+    Compact,
+    Master,
+    Limit { mib:u32 },
+}
+
 pub(super) async fn render_outputs(config: &Config, project: &Path, preview: &Path, export: &Path, spec: ExportSpec, duration: i64) -> anyhow::Result<()> {
+    render_encoded(config,project,preview,export,spec,duration,Encoding::Legacy).await
+}
+
+pub(super) async fn render_encoded(config:&Config, project:&Path, preview:&Path, export:&Path,
+    spec:ExportSpec, duration:i64, encoding:Encoding) -> anyhow::Result<()> {
     let cli = config.filmcraft_cli()?;
     let preview_time = if duration > 3 * TICKS_PER_SECOND / 2 { "1.5" } else { "0" };
     run(cli, &strings(&[
@@ -193,10 +209,25 @@ pub(super) async fn render_outputs(config: &Config, project: &Path, preview: &Pa
         "--out", &preview.to_string_lossy(),
     ])).await?;
     anyhow::ensure!(tokio::fs::metadata(preview).await?.len() > 0, "FilmCraft produced an empty preview");
-    run_json(cli, &strings(&[
-        "--project", &project.to_string_lossy(), "export", &export.to_string_lossy(),
-        "--format", "h264", "--range", "entire", "--scale", "1", "--quality", "75",
-    ])).await?;
+    if matches!(encoding,Encoding::Legacy) {
+        run_json(cli, &strings(&[
+            "--project", &project.to_string_lossy(), "export", &export.to_string_lossy(),
+            "--format", "h264", "--range", "entire", "--scale", "1", "--quality", "75",
+        ])).await?;
+    } else {
+        let mut params = json!({"path":export,"format":"h264","range":"entire",
+            "hardwareEncoding":"off","wait":true,"audio":true});
+        if let Encoding::Limit{mib} = encoding {
+            // Budget for muxing overhead and AAC. The actual bytes are the hard gate.
+            let total = i128::from(mib)*1048576*8*i128::from(TICKS_PER_SECOND)/i128::from(duration)/1000;
+            params["bitrateMode"]=json!("vbr2Pass");
+            params["bitrateKbps"]=json!((total*90/100-384).clamp(64,100_000) as u32);
+        } else {
+            params["bitrateMode"]=json!("crf");
+            params["crf"]=json!(match encoding { Encoding::Compact=>24,Encoding::Master=>14,_=>18 });
+        }
+        run_json(cli,&strings(&["--project",&project.to_string_lossy(),"exec","file.exportMedia",&params.to_string()])).await?;
+    }
     media::verify_export(config, export, spec).await
 }
 

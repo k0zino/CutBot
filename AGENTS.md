@@ -1,6 +1,9 @@
 # CutBot 开发约定
 
-- 核心使用 Rust；Web 控制台保持无框架、无构建步骤。
+- 核心使用 Rust；Web 控制台是 `web/` 下的 React + TypeScript + Vite 工程（见 `docs/FRONTEND.md`）。
+- 前端产物 `web/dist` 由 Rust 用 `include_str!` 内嵌：任何 `cargo build` / `cargo test` 之前必须先 `npm --prefix web ci && npm --prefix web run build`。
+- 控制台不得引入 CDN、外链字体、运行时注入 `<style>` 的 CSS-in-JS、动态 import 或 `blob:` 媒体；CSP 是 `default-src 'self'`。
+- 保留 `scripts/verify-*-ui.cjs` 依赖的 id 与文本契约；改名要同步改脚本并在提交中说明。
 - CutBot 是控制面。不要重写 FilmCraft / EffectCraft / CuteCube 的剪辑或渲染引擎。
 - 不直接手改上游工程 JSON；通过 CLI、control channel 或 MCP 命令执行，JSON 只用于检查和审计。
 - 剪辑时间使用 `254016000000 ticks/s` 与有理数帧率，编辑计算不使用浮点秒。
